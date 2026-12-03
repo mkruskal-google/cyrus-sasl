@@ -103,9 +103,8 @@ int _sasl_canon_user(sasl_conn_t *conn,
     if(!ulen) ulen = (unsigned int)strlen(user);
     
     /* check to see if we have a callback to make*/
-    result = _sasl_getcallback(conn,
-			       SASL_CB_CANON_USER,
-			       (sasl_callback_ft *)&cuser_cb,
+    result = _sasl_getcallback_canon_user(conn,
+			       &cuser_cb,
 			       &context);
     if(result == SASL_OK && cuser_cb) {
 	result = cuser_cb(conn,
@@ -129,9 +128,8 @@ int _sasl_canon_user(sasl_conn_t *conn,
     }
 
     /* which plugin are we supposed to use? */
-    result = _sasl_getcallback(conn,
-			       SASL_CB_GETOPT,
-			       (sasl_callback_ft *)&getopt,
+    result = _sasl_getcallback_getopt(conn,
+			       &getopt,
 			       &context);
     if (result == SASL_OK && getopt) {
 	getopt(context, NULL, "canon_user_plugin", &plugin_name, NULL);
@@ -288,7 +286,7 @@ int _sasl_canon_user_lookup (sasl_conn_t *conn,
     RETURN_VAL(conn, result);
 }
 
-void _sasl_canonuser_free() 
+void _sasl_canonuser_free(void)
 {
     canonuser_plug_list_t *ptr, *ptr_next;
     

@@ -69,6 +69,7 @@ static int do_open(const sasl_utils_t *utils,
     void *cntxt;
     MDB_env *env;
     MDB_txn *txn;
+    sasl_callback_ft cb = NULL;
     sasl_getopt_t *getopt;
     size_t mapsize = 0;
     int readers = 0;
@@ -83,8 +84,9 @@ static int do_open(const sasl_utils_t *utils,
 	path_needs_freepath = 1;
 
 	if (utils->getcallback(conn, SASL_CB_GETOPT,
-			       (sasl_callback_ft *)&getopt, &cntxt) == SASL_OK) {
+			       &cb, &cntxt) == SASL_OK && cb) {
 	    const char *p;
+	    getopt = (sasl_getopt_t *)(void (*)(void))cb;
 	    if (getopt(cntxt, NULL, "sasldb_path", &p, NULL) == SASL_OK
 		&& p != NULL && *p != 0) {
         SASLDB_FREEPATH(utils, path);
@@ -218,7 +220,7 @@ cleanup:
 /*
  * Close the environment
  */
-static void do_close()
+static void do_close(void)
 {
     mdb_env_close(db_env);
     db_env = NULL;
@@ -426,6 +428,7 @@ int _sasl_check_db(const sasl_utils_t *utils,
     const char *path;
     int ret;
     void *cntxt;
+    sasl_callback_ft cb = NULL;
     sasl_getopt_t *getopt;
     sasl_verifyfile_t *vf;
 
@@ -436,21 +439,26 @@ int _sasl_check_db(const sasl_utils_t *utils,
     path = default_path;
 
     if (utils->getcallback(conn, SASL_CB_GETOPT,
-			   (sasl_callback_ft *)&getopt, &cntxt) == SASL_OK) {
+			   &cb, &cntxt) == SASL_OK && cb) {
 	const char *p;
+	getopt = (sasl_getopt_t *)(void (*)(void))cb;
 	if (getopt(cntxt, NULL, "sasldb_path", &p, NULL) == SASL_OK
 	    && p != NULL && *p != 0) {
 	    path = p;
 	}
     }
 
+    cb = NULL;
     ret = utils->getcallback(conn, SASL_CB_VERIFYFILE,
-			     (sasl_callback_ft *)&vf, &cntxt);
-    if (ret != SASL_OK) {
+			     &cb, &cntxt);
+    if (ret != SASL_OK || !cb) {
+	if (ret == SASL_OK)
+	    ret = SASL_FAIL;
 	utils->seterror(conn, 0, "verifyfile failed");
 	goto cleanup;
     }
 
+    vf = (sasl_verifyfile_t *)(void (*)(void))cb;
     ret = vf(cntxt, path, SASL_VRFY_PASSWD);
 
     if (ret == SASL_OK) {

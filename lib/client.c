@@ -67,7 +67,7 @@ static int _sasl_client_active = 0;
 static int client_active(void) { return _sasl_atomic_load(&_sasl_client_active); }
 static void set_client_active(int n) { _sasl_atomic_store(&_sasl_client_active, n); }
 
-static int init_mechlist()
+static int init_mechlist(void)
 {
   cmechlist->utils=_sasl_alloc_utils(NULL, &global_callbacks_client);
   if (cmechlist->utils==NULL)
@@ -288,13 +288,26 @@ client_idle(sasl_conn_t *conn)
  *  ...
  */
 
+static int client_add_plugin_ep(const char *plugname, void *entry_point)
+{
+  return sasl_client_add_plugin(plugname,
+				(sasl_client_plug_init_t *)entry_point);
+}
+
+static int client_canonuser_add_plugin_ep(const char *plugname,
+					  void *entry_point)
+{
+  return sasl_canonuser_add_plugin(plugname,
+				   (sasl_canonuser_init_t *)entry_point);
+}
+
 /* Called with the init lock held, when the client side isn't active. */
 static int client_init(const sasl_callback_t *callbacks)
 {
   int ret;
   const add_plugin_list_t ep_list[] = {
-      { "sasl_client_plug_init", (add_plugin_t *)sasl_client_add_plugin },
-      { "sasl_canonuser_init", (add_plugin_t *)sasl_canonuser_add_plugin },
+      { "sasl_client_plug_init", client_add_plugin_ep },
+      { "sasl_canonuser_init", client_canonuser_add_plugin_ep },
       { NULL, NULL }
   };
 
@@ -318,10 +331,11 @@ static int client_init(const sasl_callback_t *callbacks)
 
   ret = _sasl_common_init(&global_callbacks_client);
 
-  if (ret == SASL_OK)
-      ret = _sasl_load_plugins(ep_list,
-			       _sasl_find_getpath_callback(callbacks),
-			       _sasl_find_verifyfile_callback(callbacks));
+  if (ret == SASL_OK) {
+      _sasl_getpath_cb_t getpath_cb = _sasl_find_getpath_callback(callbacks);
+      _sasl_verifyfile_cb_t verifyfile_cb = _sasl_find_verifyfile_callback(callbacks);
+      ret = _sasl_load_plugins(ep_list, &getpath_cb, &verifyfile_cb);
+  }
   
   if (ret == SASL_OK) {
       _sasl_client_cleanup_hook = &client_done;
@@ -496,7 +510,7 @@ int sasl_client_new(const char *service,
   conn->cparams->utils = utils;
 
   log_level = NULL;
-  if(_sasl_getcallback(*pconn, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context) == SASL_OK) {
+  if(_sasl_getcallback_getopt(*pconn, &getopt, &context) == SASL_OK) {
     getopt(context, NULL, "log_level", &log_level, NULL);
     getopt(context, NULL, "client_mech_list", &mlist, NULL);
   }

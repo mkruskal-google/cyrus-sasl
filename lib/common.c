@@ -88,7 +88,7 @@ static const char *sasl_root_key = SASL_ROOT_KEY;
 static int _sasl_getpath(void *context __attribute__((unused)), const char **path);
 static int _sasl_getpath_simple(void *context __attribute__((unused)), const char **path);
 static int _sasl_getconfpath(void *context __attribute__((unused)), char ** path);
-static int _sasl_getconfpath_simple(void *context __attribute__((unused)), const char **path);
+static int _sasl_getconfpath_simple(void *context __attribute__((unused)), char **path);
 
 static int _sasl_get_default_path(void *context __attribute__((unused)),
 			    const char * reg_key_name,
@@ -109,23 +109,39 @@ int (*_sasl_server_cleanup_hook)(void) = NULL;
 int (*_sasl_client_idle_hook)(sasl_conn_t *conn) = NULL;
 int (*_sasl_server_idle_hook)(sasl_conn_t *conn) = NULL;
 
+static void *sasl_default_malloc(size_t size)
+{
+  return malloc(size);
+}
+
+static void *sasl_default_calloc(size_t nmemb, size_t size)
+{
+  return calloc(nmemb, size);
+}
+
+static void *sasl_default_realloc(void *ptr, size_t size)
+{
+  return realloc(ptr, size);
+}
+
+static void sasl_default_free(void *ptr)
+{
+  free(ptr);
+}
+
 sasl_allocation_utils_t _sasl_allocation_utils={
-  (sasl_malloc_t *)  &malloc,
-  (sasl_calloc_t *)  &calloc,
-  (sasl_realloc_t *) &realloc,
-  (sasl_free_t *) &free
+  &sasl_default_malloc,
+  &sasl_default_calloc,
+  &sasl_default_realloc,
+  &sasl_default_free
 };
 int _sasl_allocation_locked = 0;
 
 #define SASL_ENCODEV_EXTRA  4096
 
 /* Default getpath/getconfpath callbacks. These can be edited by sasl_set_path(). */
-static sasl_callback_t default_getpath_cb = {
-    SASL_CB_GETPATH, (sasl_callback_ft)&_sasl_getpath, NULL
-};
-static sasl_callback_t default_getconfpath_cb = {
-    SASL_CB_GETCONFPATH, (sasl_callback_ft)&_sasl_getconfpath, NULL
-};
+static sasl_getpath_t *default_getpath = &_sasl_getpath;
+static sasl_getconfpath_t *default_getconfpath = &_sasl_getconfpath;
 
 static char * default_plugin_path = NULL;
 static char * default_conf_path = NULL;
@@ -322,7 +338,7 @@ int sasl_set_path (int path_type, char * path)
             }
 
             /* Update the default getpath_t callback */
-            default_getpath_cb.proc = (sasl_callback_ft)&_sasl_getpath_simple;
+            default_getpath = &_sasl_getpath_simple;
             break;
 
         case SASL_PATH_TYPE_CONFIG:
@@ -335,8 +351,8 @@ int sasl_set_path (int path_type, char * path)
                 return (result);
             }
 
-            /* Update the default getpath_t callback */
-            default_getconfpath_cb.proc = (sasl_callback_ft)&_sasl_getconfpath_simple;
+            /* Update the default getconfpath_t callback */
+            default_getconfpath = &_sasl_getconfpath_simple;
             break;
 
         default:
@@ -1022,7 +1038,7 @@ int sasl_getprop(sasl_conn_t *conn, int propnum, const void **pvalue)
       *(unsigned **)pvalue = &conn->oparams.maxoutbuf;
       break;
   case SASL_GETOPTCTX:
-      result = _sasl_getcallback(conn, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context);
+      result = _sasl_getcallback_getopt(conn, &getopt, &context);
       if(result != SASL_OK) break;
       
       *(void **)pvalue = context;
@@ -1520,8 +1536,10 @@ static int _sasl_global_getopt(void *context,
 	   callback->id != SASL_CB_LIST_END;
 	   callback++) {
 	if (callback->id == SASL_CB_GETOPT) {
+	  sasl_getopt_t *getopt_cb;
 	  if (!callback->proc) return SASL_FAIL;
-	  if (((sasl_getopt_t *)(callback->proc))(callback->context,
+	  getopt_cb = (sasl_getopt_t *)(void (*)(void))(callback->proc);
+	  if (getopt_cb(callback->context,
 						  plugin_name,
 						  option,
 						  result,
@@ -1561,8 +1579,8 @@ _sasl_conn_getopt(void *context,
     for (callback = conn->callbacks;
 	 callback->id != SASL_CB_LIST_END;
 	 callback++)
-      if (callback->id == SASL_CB_GETOPT
-	  && (((sasl_getopt_t *)(callback->proc))(callback->context,
+      if (callback->id == SASL_CB_GETOPT && callback->proc
+	  && (((sasl_getopt_t *)(void (*)(void))(callback->proc))(callback->context,
 						  plugin_name,
 						  option,
 						  result,
@@ -1637,7 +1655,7 @@ static int
 _sasl_getsimple(void *context,
 		int id,
 		const char ** result,
-		size_t *len)
+		unsigned *len)
 {
   const char *userid;
 
@@ -1648,13 +1666,13 @@ _sasl_getsimple(void *context,
     userid = getenv("USER");
     if (userid != NULL) {
 	*result = userid;
-	if (len) *len = strlen(userid);
+	if (len) *len = (unsigned) strlen(userid);
 	return SASL_OK;
     }
     userid = getenv("USERNAME");
     if (userid != NULL) {
 	*result = userid;
-	if (len) *len = strlen(userid);
+	if (len) *len = (unsigned) strlen(userid);
 	return SASL_OK;
     }
 #ifdef WIN32
@@ -1670,7 +1688,7 @@ _sasl_getsimple(void *context,
 	if ( rval) { /* got a userid */
         WideCharToMultiByte(CP_UTF8, 0, tsender, -1, sender, sizeof(sender), NULL, NULL); /* -1 ensures null-terminated utf8 */
 		*result = sender;
-		if (len) *len = strlen(sender);
+		if (len) *len = (unsigned) strlen(sender);
 		return SASL_OK;
 	}
     }
@@ -1821,7 +1839,7 @@ _sasl_getconfpath(void *context __attribute__((unused)),
 
 static int
 _sasl_getconfpath_simple(void *context __attribute__((unused)),
-                         const char **path)
+                         char **path)
 {
     if (! path) {
         return SASL_BADPARAM;
@@ -1839,8 +1857,8 @@ _sasl_getconfpath_simple(void *context __attribute__((unused)),
 
 static int
 _sasl_verifyfile(void *context __attribute__((unused)),
-		 char *file  __attribute__((unused)),
-		 int type  __attribute__((unused)))
+		 const char *file  __attribute__((unused)),
+		 sasl_verify_type_t type  __attribute__((unused)))
 {
   /* always say ok */
   return SASL_OK;
@@ -1872,34 +1890,15 @@ _sasl_proxy_policy(sasl_conn_t *conn,
     return SASL_OK;
 }
 
-int _sasl_getcallback(sasl_conn_t * conn,
+static int
+_sasl_find_conn_callback(sasl_conn_t *conn,
 		      unsigned long callbackid,
 		      sasl_callback_ft *pproc,
 		      void **pcontext)
 {
   const sasl_callback_t *callback;
 
-  if (!pproc || !pcontext)
-      PARAMERROR(conn);
-
-  /* Some callbacks are always provided by the library */
-  switch (callbackid) {
-  case SASL_CB_LIST_END:
-    /* Nothing ever gets to provide this */
-      INTERROR(conn, SASL_FAIL);
-  case SASL_CB_GETOPT:
-      if (conn) {
-	  *pproc = (sasl_callback_ft)&_sasl_conn_getopt;
-	  *pcontext = conn;
-      } else {
-	  *pproc = (sasl_callback_ft)&_sasl_global_getopt;
-	  *pcontext = NULL;
-      }
-      return SASL_OK;
-  }
-
-  /* If it's not always provided by the library, see if there's
-   * a version provided by the application for this connection... */
+  /* See if there's a version provided by the application for this connection... */
   if (conn && conn->callbacks) {
     for (callback = conn->callbacks; callback->id != SASL_CB_LIST_END;
 	 callback++) {
@@ -1933,32 +1932,204 @@ int _sasl_getcallback(sasl_conn_t * conn,
       }
   }
 
+  return SASL_FAIL;
+}
+
+int _sasl_getcallback_getopt(sasl_conn_t *conn,
+			     sasl_getopt_t **pproc,
+			     void **pcontext)
+{
+  if (!pproc || !pcontext)
+      PARAMERROR(conn);
+
+  if (conn) {
+      *pproc = &_sasl_conn_getopt;
+      *pcontext = conn;
+  } else {
+      *pproc = &_sasl_global_getopt;
+      *pcontext = NULL;
+  }
+  return SASL_OK;
+}
+
+int _sasl_getcallback_log(sasl_conn_t *conn,
+			  sasl_log_t **pproc,
+			  void **pcontext)
+{
+  sasl_callback_ft proc = NULL;
+  int res;
+
+  if (!pproc || !pcontext)
+      PARAMERROR(conn);
+
+  res = _sasl_find_conn_callback(conn, SASL_CB_LOG, &proc, pcontext);
+  if (res != SASL_FAIL) {
+      *pproc = (sasl_log_t *)(void (*)(void))proc;
+      return res;
+  }
+
+#ifdef HAVE_SYSLOG
+  *pproc = &_sasl_syslog;
+  *pcontext = conn;
+  return SASL_OK;
+#else
+  *pproc = NULL;
+  *pcontext = NULL;
+  sasl_seterror(conn, SASL_NOLOG, "Unable to find a callback: %d", SASL_CB_LOG);
+  RETURN_VAL(conn, SASL_FAIL);
+#endif
+}
+
+int _sasl_getcallback_authorize(sasl_conn_t *conn,
+				sasl_authorize_t **pproc,
+				void **pcontext)
+{
+  sasl_callback_ft proc = NULL;
+  int res;
+
+  if (!pproc || !pcontext)
+      PARAMERROR(conn);
+
+  res = _sasl_find_conn_callback(conn, SASL_CB_PROXY_POLICY, &proc, pcontext);
+  if (res != SASL_FAIL) {
+      *pproc = (sasl_authorize_t *)(void (*)(void))proc;
+      return res;
+  }
+
+  *pproc = &_sasl_proxy_policy;
+  *pcontext = NULL;
+  return SASL_OK;
+}
+
+int _sasl_getcallback_canon_user(sasl_conn_t *conn,
+				 sasl_canon_user_t **pproc,
+				 void **pcontext)
+{
+  sasl_callback_ft proc = NULL;
+  int res;
+
+  if (!pproc || !pcontext)
+      PARAMERROR(conn);
+
+  res = _sasl_find_conn_callback(conn, SASL_CB_CANON_USER, &proc, pcontext);
+  if (res != SASL_FAIL) {
+      *pproc = (sasl_canon_user_t *)(void (*)(void))proc;
+      return res;
+  }
+
+  *pproc = NULL;
+  *pcontext = NULL;
+  sasl_seterror(conn, SASL_NOLOG, "Unable to find a callback: %d",
+		SASL_CB_CANON_USER);
+  RETURN_VAL(conn, SASL_FAIL);
+}
+
+int _sasl_getcallback_checkpass(sasl_conn_t *conn,
+				sasl_server_userdb_checkpass_t **pproc,
+				void **pcontext)
+{
+  sasl_callback_ft proc = NULL;
+  int res;
+
+  if (!pproc || !pcontext)
+      PARAMERROR(conn);
+
+  res = _sasl_find_conn_callback(conn, SASL_CB_SERVER_USERDB_CHECKPASS,
+				 &proc, pcontext);
+  if (res != SASL_FAIL) {
+      *pproc = (sasl_server_userdb_checkpass_t *)(void (*)(void))proc;
+      return res;
+  }
+
+  *pproc = NULL;
+  *pcontext = NULL;
+  sasl_seterror(conn, SASL_NOLOG, "Unable to find a callback: %d",
+		SASL_CB_SERVER_USERDB_CHECKPASS);
+  RETURN_VAL(conn, SASL_FAIL);
+}
+
+int _sasl_getcallback_setpass(sasl_conn_t *conn,
+			      sasl_server_userdb_setpass_t **pproc,
+			      void **pcontext)
+{
+  sasl_callback_ft proc = NULL;
+  int res;
+
+  if (!pproc || !pcontext)
+      PARAMERROR(conn);
+
+  res = _sasl_find_conn_callback(conn, SASL_CB_SERVER_USERDB_SETPASS,
+				 &proc, pcontext);
+  if (res != SASL_FAIL) {
+      *pproc = (sasl_server_userdb_setpass_t *)(void (*)(void))proc;
+      return res;
+  }
+
+  *pproc = NULL;
+  *pcontext = NULL;
+  sasl_seterror(conn, SASL_NOLOG, "Unable to find a callback: %d",
+		SASL_CB_SERVER_USERDB_SETPASS);
+  RETURN_VAL(conn, SASL_FAIL);
+}
+
+int _sasl_getcallback(sasl_conn_t * conn,
+		      unsigned long callbackid,
+		      sasl_callback_ft *pproc,
+		      void **pcontext)
+{
+  int res;
+
+  if (!pproc || !pcontext)
+      PARAMERROR(conn);
+
+  /* Some callbacks are always provided by the library */
+  switch (callbackid) {
+  case SASL_CB_LIST_END:
+    /* Nothing ever gets to provide this */
+      INTERROR(conn, SASL_FAIL);
+  case SASL_CB_GETOPT:
+      if (conn) {
+	  *pproc = (sasl_callback_ft)(void (*)(void))&_sasl_conn_getopt;
+	  *pcontext = conn;
+      } else {
+	  *pproc = (sasl_callback_ft)(void (*)(void))&_sasl_global_getopt;
+	  *pcontext = NULL;
+      }
+      return SASL_OK;
+  }
+
+  /* If it's not always provided by the library, see if there's
+   * a version provided by the application... */
+  res = _sasl_find_conn_callback(conn, callbackid, pproc, pcontext);
+  if (res != SASL_FAIL)
+      return res;
+
   /* Otherwise, see if the library provides a default callback. */
   switch (callbackid) {
 #ifdef HAVE_SYSLOG
   case SASL_CB_LOG:
-    *pproc = (sasl_callback_ft)&_sasl_syslog;
+    *pproc = (sasl_callback_ft)(void (*)(void))&_sasl_syslog;
     *pcontext = conn;
     return SASL_OK;
 #endif /* HAVE_SYSLOG */
   case SASL_CB_GETPATH:
-    *pproc = default_getpath_cb.proc;
-    *pcontext = default_getpath_cb.context;
+    *pproc = (sasl_callback_ft)(void (*)(void))default_getpath;
+    *pcontext = NULL;
     return SASL_OK;
   case SASL_CB_GETCONFPATH:
-    *pproc = default_getconfpath_cb.proc;
-    *pcontext = default_getconfpath_cb.context;
+    *pproc = (sasl_callback_ft)(void (*)(void))default_getconfpath;
+    *pcontext = NULL;
     return SASL_OK;
   case SASL_CB_AUTHNAME:
-    *pproc = (sasl_callback_ft)&_sasl_getsimple;
+    *pproc = (sasl_callback_ft)(void (*)(void))&_sasl_getsimple;
     *pcontext = conn;
     return SASL_OK;
   case SASL_CB_VERIFYFILE:
-    *pproc = (sasl_callback_ft)&_sasl_verifyfile;
+    *pproc = (sasl_callback_ft)(void (*)(void))&_sasl_verifyfile;
     *pcontext = NULL;
     return SASL_OK;
   case SASL_CB_PROXY_POLICY:
-    *pproc = (sasl_callback_ft)&_sasl_proxy_policy;
+    *pproc = (sasl_callback_ft)(void (*)(void))&_sasl_proxy_policy;
     *pcontext = NULL;
     return SASL_OK;
   }
@@ -2008,7 +2179,7 @@ _sasl_log (sasl_conn_t *conn,
   formatlen = strlen(fmt);
 
   /* See if we have a logging callback... */
-  result = _sasl_getcallback(conn, SASL_CB_LOG, (sasl_callback_ft *)&log_cb, &log_ctx);
+  result = _sasl_getcallback_log(conn, &log_cb, &log_ctx);
   if (result == SASL_OK && ! log_cb)
     result = SASL_FAIL;
   if (result != SASL_OK) goto cbfail;
@@ -2284,43 +2455,52 @@ _sasl_find_callback_by_type (const sasl_callback_t *callbacks,
     return NULL;
 }
 
-const sasl_callback_t *
+_sasl_getpath_cb_t
 _sasl_find_getpath_callback(const sasl_callback_t *callbacks)
 {
+  _sasl_getpath_cb_t res;
+
   callbacks = _sasl_find_callback_by_type (callbacks, SASL_CB_GETPATH);
   if (callbacks != NULL) {
-    return callbacks;
+    res.proc = (sasl_getpath_t *)(void (*)(void))callbacks->proc;
+    res.context = callbacks->context;
   } else {
-    return &default_getpath_cb;
+    res.proc = default_getpath;
+    res.context = NULL;
   }
+  return res;
 }
 
-const sasl_callback_t *
+_sasl_getconfpath_cb_t
 _sasl_find_getconfpath_callback(const sasl_callback_t *callbacks)
 {
+  _sasl_getconfpath_cb_t res;
+
   callbacks = _sasl_find_callback_by_type (callbacks, SASL_CB_GETCONFPATH);
   if (callbacks != NULL) {
-    return callbacks;
+    res.proc = (sasl_getconfpath_t *)(void (*)(void))callbacks->proc;
+    res.context = callbacks->context;
   } else {
-    return &default_getconfpath_cb;
+    res.proc = default_getconfpath;
+    res.context = NULL;
   }
+  return res;
 }
 
-const sasl_callback_t *
+_sasl_verifyfile_cb_t
 _sasl_find_verifyfile_callback(const sasl_callback_t *callbacks)
 {
-  static const sasl_callback_t default_verifyfile_cb = {
-    SASL_CB_VERIFYFILE,
-    (sasl_callback_ft)&_sasl_verifyfile,
-    NULL
-  };
+  _sasl_verifyfile_cb_t res;
 
   callbacks = _sasl_find_callback_by_type (callbacks, SASL_CB_VERIFYFILE);
   if (callbacks != NULL) {
-    return callbacks;
+    res.proc = (sasl_verifyfile_t *)(void (*)(void))callbacks->proc;
+    res.context = callbacks->context;
   } else {
-    return &default_verifyfile_cb;
+    res.proc = &_sasl_verifyfile;
+    res.context = NULL;
   }
+  return res;
 }
 
 /* Basically a conditional call to realloc(), if we need more */

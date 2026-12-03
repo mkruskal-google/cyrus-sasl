@@ -1117,13 +1117,15 @@ gs2_server_get_channel_binding(sasl_server_params_t* sparams,
                                const char *mech,
                                const char *cbindingname)
 {
-    sasl_server_channel_binding_t* binding = NULL;
+    sasl_callback_ft cb = NULL;
     void* context = NULL;
     /* try to get alternate channel binding data */
     if (sparams->utils->getcallback(sparams->utils->conn,
                                     SASL_CB_SERVER_CHANNEL_BINDING,
-                                    (sasl_callback_ft*)&binding,
-                                    &context) == SASL_OK) {
+                                    &cb,
+                                    &context) == SASL_OK && cb) {
+        sasl_server_channel_binding_t *binding =
+            (sasl_server_channel_binding_t *)(void (*)(void))cb;
         binding(sparams->utils->conn, context, mech, cbindingname);
     }
 }

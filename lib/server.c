@@ -203,8 +203,7 @@ int sasl_setpass(sasl_conn_t *conn,
     /* We want to preserve the current value of result, so we use tmpresult below */
 
     /* call userdb callback function */
-    tmpresult = _sasl_getcallback(conn, SASL_CB_SERVER_USERDB_SETPASS,
-			       (sasl_callback_ft *)&setpass_cb, &context);
+    tmpresult = _sasl_getcallback_setpass(conn, &setpass_cb, &context);
     if (tmpresult == SASL_OK && setpass_cb) {
 
 	tried_setpass++;
@@ -613,14 +612,15 @@ static int server_idle(sasl_conn_t *conn)
     return 0;
 }
 
-static int load_config(const sasl_callback_t *verifyfile_cb)
+static int load_config(const _sasl_verifyfile_cb_t *verifyfile_cb)
 {
     int result;
+    char *conf_path = NULL;
     const char *path_to_config = NULL;
     size_t path_len;
     char *config_filename = NULL;
     size_t len;
-    const sasl_callback_t *getconfpath_cb = NULL;
+    _sasl_getconfpath_cb_t getconfpath_cb;
     const char * next;
 
     /* If appname was not provided, behave as if there is no config file 
@@ -631,13 +631,11 @@ static int load_config(const sasl_callback_t *verifyfile_cb)
 
     /* get the path to the config file */
     getconfpath_cb = _sasl_find_getconfpath_callback( global_callbacks.callbacks );
-    if (getconfpath_cb == NULL) return SASL_BADPARAM;
+    if (getconfpath_cb.proc == NULL) return SASL_BADPARAM;
 
-    /* getconfpath_cb->proc MUST be a sasl_getconfpath_t; if only C had a type
-       system */
-    result = ((sasl_getconfpath_t *)(getconfpath_cb->proc))(getconfpath_cb->context,
-							    (char **) &path_to_config);
+    result = getconfpath_cb.proc(getconfpath_cb.context, &conf_path);
     if (result != SASL_OK) goto done;
+    path_to_config = conf_path;
     if (path_to_config == NULL) path_to_config = "";
 
     next = path_to_config;
@@ -673,7 +671,7 @@ static int load_config(const sasl_callback_t *verifyfile_cb)
 	        HIER_DELIMITER, global_callbacks.appname);
 
         /* Ask the application if it's safe to use this file */
-        result = ((sasl_verifyfile_t *)(verifyfile_cb->proc))(verifyfile_cb->context,
+        result = verifyfile_cb->proc(verifyfile_cb->context,
 					        config_filename, SASL_VRFY_CONF);
 
         /* returns SASL_CONTINUE if the config file doesn't exist */
@@ -832,12 +830,32 @@ static int parse_mechlist_file(const char *mechlistfile)
  *  SASL_BADVERS   -- Mechanism version mismatch
  */
 
+static int server_add_plugin_ep(const char *plugname, void *entry_point)
+{
+    return sasl_server_add_plugin(plugname,
+				  (sasl_server_plug_init_t *)entry_point);
+}
+
+static int server_auxprop_add_plugin_ep(const char *plugname,
+					void *entry_point)
+{
+    return sasl_auxprop_add_plugin(plugname,
+				   (sasl_auxprop_init_t *)entry_point);
+}
+
+static int server_canonuser_add_plugin_ep(const char *plugname,
+					  void *entry_point)
+{
+    return sasl_canonuser_add_plugin(plugname,
+				     (sasl_canonuser_init_t *)entry_point);
+}
+
 /* Called with the init lock held, when the server side isn't active. */
 static int server_init(const sasl_callback_t *callbacks,
 		       const char *appname)
 {
     int ret;
-    const sasl_callback_t *vf;
+    _sasl_verifyfile_cb_t vf;
     const char *pluginfile = NULL;
 #ifdef PIC
     sasl_getopt_t *getopt;
@@ -845,9 +863,9 @@ static int server_init(const sasl_callback_t *callbacks,
 #endif
 
     const add_plugin_list_t ep_list[] = {
-	{ "sasl_server_plug_init", (add_plugin_t *)sasl_server_add_plugin },
-	{ "sasl_auxprop_plug_init", (add_plugin_t *)sasl_auxprop_add_plugin },
-	{ "sasl_canonuser_init", (add_plugin_t *)sasl_canonuser_add_plugin },
+	{ "sasl_server_plug_init", server_add_plugin_ep },
+	{ "sasl_auxprop_plug_init", server_auxprop_add_plugin_ep },
+	{ "sasl_canonuser_init", server_canonuser_add_plugin_ep },
 	{ NULL, NULL }
     };
 
@@ -887,7 +905,7 @@ static int server_init(const sasl_callback_t *callbacks,
     vf = _sasl_find_verifyfile_callback(callbacks);
 
     /* load config file if applicable */
-    ret = load_config(vf);
+    ret = load_config(&vf);
     if ((ret != SASL_OK) && (ret != SASL_CONTINUE)) {
 	server_done();
 	return ret;
@@ -899,7 +917,7 @@ static int server_init(const sasl_callback_t *callbacks,
 #ifdef PIC
     /* delayed loading of plugins? (DSO only, as it doesn't
      * make much [any] sense to delay in the static library case) */
-    if (_sasl_getcallback(NULL, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context) 
+    if (_sasl_getcallback_getopt(NULL, &getopt, &context)
 	   == SASL_OK) {
 	/* No sasl_conn_t was given to getcallback, so we provide the
 	 * global callbacks structure */
@@ -912,9 +930,7 @@ static int server_init(const sasl_callback_t *callbacks,
 	   we'll load on demand. */
 
 	/* Ask the application if it's safe to use this file */
-	ret = ((sasl_verifyfile_t *)(vf->proc))(vf->context,
-						pluginfile,
-						SASL_VRFY_CONF);
+	ret = vf.proc(vf.context, pluginfile, SASL_VRFY_CONF);
 	if (ret != SASL_OK) {
 	    _sasl_log(NULL, SASL_LOG_ERR,
 		      "unable to load plugin list %s: %z", pluginfile, ret);
@@ -925,9 +941,8 @@ static int server_init(const sasl_callback_t *callbacks,
 	}
     } else {
 	/* load all plugins now */
-	ret = _sasl_load_plugins(ep_list,
-				 _sasl_find_getpath_callback(callbacks),
-				 _sasl_find_verifyfile_callback(callbacks));
+	_sasl_getpath_cb_t getpath_cb = _sasl_find_getpath_callback(callbacks);
+	ret = _sasl_load_plugins(ep_list, &getpath_cb, &vf);
     }
 
     if (ret == SASL_OK) {
@@ -999,7 +1014,7 @@ _sasl_transition(sasl_conn_t * conn,
 	PARAMERROR(conn);
 
     /* check if this is enabled: default to false */
-    if (_sasl_getcallback(conn, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context) == SASL_OK)
+    if (_sasl_getcallback_getopt(conn, &getopt, &context) == SASL_OK)
     {
 	getopt(context, NULL, "auto_transition", &dotrans, NULL);
 	if (dotrans == NULL) dotrans = "n";
@@ -1140,7 +1155,7 @@ int sasl_server_new(const char *service,
   serverconn->sparams->callbacks = callbacks;
 
   log_level = auto_trans = NULL;
-  if(_sasl_getcallback(*pconn, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context) == SASL_OK) {
+  if(_sasl_getcallback_getopt(*pconn, &getopt, &context) == SASL_OK) {
     getopt(context, NULL, "log_level", &log_level, NULL);
     getopt(context, NULL, "auto_transition", &auto_trans, NULL);
     getopt(context, NULL, "mech_list", &mlist, NULL);
@@ -1388,8 +1403,8 @@ static int do_authorization(sasl_server_conn_t *s_conn)
     /* now let's see if authname is allowed to proxy for username! */
     
     /* check the proxy callback */
-    if (_sasl_getcallback(&s_conn->base, SASL_CB_PROXY_POLICY,
-			  (sasl_callback_ft *)&authproc, &auth_context) != SASL_OK) {
+    if (_sasl_getcallback_authorize(&s_conn->base,
+				    &authproc, &auth_context) != SASL_OK) {
 	INTERROR(&s_conn->base, SASL_NOAUTHZ);
     }
 
@@ -1474,22 +1489,23 @@ int sasl_server_start(sasl_conn_t *conn,
 
     if (m->m.condition == SASL_CONTINUE) {
 	sasl_server_plug_init_t *entry_point = NULL;
+	void *ep = NULL;
 	void *library = NULL;
 	sasl_server_plug_t *pluglist = NULL;
+	_sasl_verifyfile_cb_t vf =
+	    _sasl_find_verifyfile_callback(global_callbacks.callbacks);
 	int version, plugcount;
 	int l = 0;
 
 	/* need to load this plugin */
-	result = _sasl_get_plugin(m->m.f,
-		    _sasl_find_verifyfile_callback(global_callbacks.callbacks),
-				  &library);
+	result = _sasl_get_plugin(m->m.f, &vf, &library);
 
 	if (result == SASL_OK) {
-	    result = _sasl_locate_entry(library, "sasl_server_plug_init",
-					(void **)&entry_point);
+	    result = _sasl_locate_entry(library, "sasl_server_plug_init", &ep);
 	}
 
 	if (result == SASL_OK) {
+	    entry_point = (sasl_server_plug_init_t *)ep;
 	    result = entry_point(mechlist->utils, SASL_SERVER_PLUG_VERSION,
 				 &version, &pluglist, &plugcount);
 	}
@@ -1986,8 +2002,7 @@ static int _sasl_checkpass(sasl_conn_t *conn,
     if (!passlen) passlen = (unsigned) strlen(pass);
 
     /* call userdb callback function, if available */
-    result = _sasl_getcallback(conn, SASL_CB_SERVER_USERDB_CHECKPASS,
-			       (sasl_callback_ft *)&checkpass_cb, &context);
+    result = _sasl_getcallback_checkpass(conn, &checkpass_cb, &context);
     if(result == SASL_OK && checkpass_cb) {
 	result = checkpass_cb(conn, context, user, pass, passlen,
 			      s_conn->sparams->propctx);
@@ -1996,7 +2011,7 @@ static int _sasl_checkpass(sasl_conn_t *conn,
     }
 
     /* figure out how to check (i.e. auxprop or saslauthd or pwcheck) */
-    if (_sasl_getcallback(conn, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context)
+    if (_sasl_getcallback_getopt(conn, &getopt, &context)
             == SASL_OK) {
         getopt(context, NULL, "pwcheck_method", &mlist, NULL);
     }
@@ -2120,7 +2135,7 @@ int sasl_user_exists(sasl_conn_t *conn,
     if(!service) service = conn->service;
     
     /* figure out how to check (i.e. auxprop or saslauthd or pwcheck) */
-    if (_sasl_getcallback(conn, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context)
+    if (_sasl_getcallback_getopt(conn, &getopt, &context)
             == SASL_OK) {
         getopt(context, NULL, "pwcheck_method", &mlist, NULL);
     }

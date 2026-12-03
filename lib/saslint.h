@@ -122,6 +122,21 @@ typedef struct {
   const char *appname;
 } sasl_global_callbacks_t;
 
+typedef struct {
+  sasl_getpath_t *proc;
+  void *context;
+} _sasl_getpath_cb_t;
+
+typedef struct {
+  sasl_getconfpath_t *proc;
+  void *context;
+} _sasl_getconfpath_cb_t;
+
+typedef struct {
+  sasl_verifyfile_t *proc;
+  void *context;
+} _sasl_verifyfile_cb_t;
+
 typedef struct _sasl_external_properties 
 {
     sasl_ssf_t ssf;
@@ -380,25 +395,25 @@ extern int _is_sasl_server_active(void);
  * _sasl_locate_entry locates an entrypoint in a given library
  */
 extern int _sasl_load_plugins(const add_plugin_list_t *entrypoints,
-			       const sasl_callback_t *getpath_callback,
-			       const sasl_callback_t *verifyfile_callback);
+			       const _sasl_getpath_cb_t *getpath_callback,
+			       const _sasl_verifyfile_cb_t *verifyfile_callback);
 extern int _sasl_get_plugin(const char *file,
-			    const sasl_callback_t *verifyfile_cb,
+			    const _sasl_verifyfile_cb_t *verifyfile_cb,
 			    void **libraryptr);
 extern int _sasl_locate_entry(void *library, const char *entryname,
                               void **entry_point);
-extern int _sasl_done_with_plugins();
+extern int _sasl_done_with_plugins(void);
 
 /*
  * common.c
  */
-extern const sasl_callback_t *
+extern _sasl_getpath_cb_t
 _sasl_find_getpath_callback(const sasl_callback_t *callbacks);
 
-extern const sasl_callback_t *
+extern _sasl_getconfpath_cb_t
 _sasl_find_getconfpath_callback(const sasl_callback_t *callbacks);
 
-extern const sasl_callback_t *
+extern _sasl_verifyfile_cb_t
 _sasl_find_verifyfile_callback(const sasl_callback_t *callbacks);
 
 extern int _sasl_common_init(sasl_global_callbacks_t *global_callbacks);
@@ -427,6 +442,31 @@ _sasl_getcallback(sasl_conn_t * conn,
 		  unsigned long callbackid,
 		  sasl_callback_ft * pproc,
 		  void **pcontext);
+
+extern int
+_sasl_getcallback_getopt(sasl_conn_t *conn,
+			 sasl_getopt_t **pproc,
+			 void **pcontext);
+extern int
+_sasl_getcallback_log(sasl_conn_t *conn,
+		      sasl_log_t **pproc,
+		      void **pcontext);
+extern int
+_sasl_getcallback_authorize(sasl_conn_t *conn,
+			    sasl_authorize_t **pproc,
+			    void **pcontext);
+extern int
+_sasl_getcallback_canon_user(sasl_conn_t *conn,
+			     sasl_canon_user_t **pproc,
+			     void **pcontext);
+extern int
+_sasl_getcallback_checkpass(sasl_conn_t *conn,
+			    sasl_server_userdb_checkpass_t **pproc,
+			    void **pcontext);
+extern int
+_sasl_getcallback_setpass(sasl_conn_t *conn,
+			  sasl_server_userdb_setpass_t **pproc,
+			  void **pcontext);
 
 extern void
 _sasl_log(sasl_conn_t *conn,
@@ -522,7 +562,7 @@ extern int _sasl_auxprop_lookup(sasl_server_params_t *sparams,
 /*
  * canonusr.c
  */
-void _sasl_canonuser_free();
+void _sasl_canonuser_free(void);
 extern int internal_canonuser_init(const sasl_utils_t *utils,
 				   int max_version,
 				   int *out_version,

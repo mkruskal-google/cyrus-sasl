@@ -124,7 +124,7 @@ static int _sasl_plugin_load(const char *plugin, void *library,
 
 /* loads a plugin library */
 static int _tsasl_get_plugin(TCHAR *tfile,
-    const sasl_callback_t *verifyfile_cb,
+    const _sasl_verifyfile_cb_t *verifyfile_cb,
     void **libraryptr)
 {
     HINSTANCE library = NULL;
@@ -142,8 +142,7 @@ static int _tsasl_get_plugin(TCHAR *tfile,
     else {
         file = (char*)tfile;
     }
-    retCode = ((sasl_verifyfile_t *)(verifyfile_cb->proc))
-		    (verifyfile_cb->context, file, SASL_VRFY_PLUGIN);
+    retCode = verifyfile_cb->proc(verifyfile_cb->context, file, SASL_VRFY_PLUGIN);
     if (retCode != SASL_OK)
         goto cleanup;
 
@@ -174,7 +173,7 @@ cleanup:
 }
 
 int _sasl_get_plugin(const char *file,
-    const sasl_callback_t *verifyfile_cb,
+    const _sasl_verifyfile_cb_t *verifyfile_cb,
     void **libraryptr)
 {
     if (sizeof(TCHAR) == sizeof(char)) {
@@ -195,7 +194,7 @@ int _sasl_get_plugin(const char *file,
 
 
 /* undoes actions done by _sasl_get_plugin */
-void _sasl_remove_last_plugin()
+void _sasl_remove_last_plugin(void)
 {
     lib_list_t *last_plugin = lib_list_head;
     lib_list_head = lib_list_head->next;
@@ -207,8 +206,8 @@ void _sasl_remove_last_plugin()
 
 /* gets the list of mechanisms */
 int _sasl_load_plugins(const add_plugin_list_t *entrypoints,
-		       const sasl_callback_t *getpath_cb,
-		       const sasl_callback_t *verifyfile_cb)
+		       const _sasl_getpath_cb_t *getpath_cb,
+		       const _sasl_verifyfile_cb_t *verifyfile_cb)
 {
     int result;
     TCHAR cur_dir[PATH_MAX], full_name[PATH_MAX+2], prefix[PATH_MAX+2];
@@ -217,7 +216,7 @@ int _sasl_load_plugins(const add_plugin_list_t *entrypoints,
     TCHAR c;
     int pos;
     int retCode = SASL_OK;
-    char *utf8path = NULL;
+    const char *utf8path = NULL;
     TCHAR *path=NULL;
     int position;
     const add_plugin_list_t *cur_ep;
@@ -227,16 +226,12 @@ int _sasl_load_plugins(const add_plugin_list_t *entrypoints,
     size_t prefix_len;
     
     /* for static plugins */
-    add_plugin_t *add_plugin;
-    _sasl_plug_type type;
     _sasl_plug_rec *p;
 
     if (! entrypoints
 	|| ! getpath_cb
-	|| getpath_cb->id != SASL_CB_GETPATH
 	|| ! getpath_cb->proc
 	|| ! verifyfile_cb
-	|| verifyfile_cb->id != SASL_CB_VERIFYFILE
 	|| ! verifyfile_cb->proc)
 	return SASL_BADPARAM;
 
@@ -246,34 +241,37 @@ int _sasl_load_plugins(const add_plugin_list_t *entrypoints,
 
         /* What type of plugin are we looking for? */
         if (!strcmp(cur_ep->entryname, "sasl_server_plug_init")) {
-            type = SERVER;
-            add_plugin = (add_plugin_t *)sasl_server_add_plugin;
+            for (p = _sasl_static_plugins; p->type; p++) {
+                if (p->type == SERVER)
+                    result = sasl_server_add_plugin(p->name, p->server);
+            }
         }
         else if (!strcmp(cur_ep->entryname, "sasl_client_plug_init")) {
-            type = CLIENT;
-            add_plugin = (add_plugin_t *)sasl_client_add_plugin;
+            for (p = _sasl_static_plugins; p->type; p++) {
+                if (p->type == CLIENT)
+                    result = sasl_client_add_plugin(p->name, p->client);
+            }
         }
         else if (!strcmp(cur_ep->entryname, "sasl_auxprop_plug_init")) {
-            type = AUXPROP;
-            add_plugin = (add_plugin_t *)sasl_auxprop_add_plugin;
+            for (p = _sasl_static_plugins; p->type; p++) {
+                if (p->type == AUXPROP)
+                    result = sasl_auxprop_add_plugin(p->name, p->auxprop);
+            }
         }
         else if (!strcmp(cur_ep->entryname, "sasl_canonuser_init")) {
-            type = CANONUSER;
-            add_plugin = (add_plugin_t *)sasl_canonuser_add_plugin;
+            for (p = _sasl_static_plugins; p->type; p++) {
+                if (p->type == CANONUSER)
+                    result = sasl_canonuser_add_plugin(p->name, p->canonuser);
+            }
         }
         else {
             /* What are we looking for then? */
             return SASL_FAIL;
         }
-        for (p = _sasl_static_plugins; p->type; p++) {
-            if (type == p->type)
-                result = add_plugin(p->name, p->plug);
-        }
     }
 
     /* get the path to the plugins */
-    result = ((sasl_getpath_t *)(getpath_cb->proc))(getpath_cb->context,
-						    &utf8path);
+    result = getpath_cb->proc(getpath_cb->context, &utf8path);
     if (result != SASL_OK) return result;
     if (!utf8path) return SASL_FAIL;
 

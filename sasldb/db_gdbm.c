@@ -65,6 +65,7 @@ int _sasldb_getdata(const sasl_utils_t *utils,
   GDBM_FILE db;
   datum gkey, gvalue;  
   void *cntxt;
+  sasl_callback_ft cb = NULL;
   sasl_getopt_t *getopt;
   char *default_path = NULL;
   const char *path;
@@ -95,8 +96,9 @@ int _sasldb_getdata(const sasl_utils_t *utils,
   path = default_path;
 
   if (utils->getcallback(conn, SASL_CB_GETOPT,
-                         (sasl_callback_ft *)&getopt, &cntxt) == SASL_OK) {
+                         &cb, &cntxt) == SASL_OK && cb) {
       const char *p;
+      getopt = (sasl_getopt_t *)(void (*)(void))cb;
       if (getopt(cntxt, NULL, "sasldb_path", &p, NULL) == SASL_OK 
 	  && p != NULL && *p != 0) {
           path = p;
@@ -165,6 +167,7 @@ int _sasldb_putdata(const sasl_utils_t *utils,
   GDBM_FILE db;
   datum gkey;
   void *cntxt;
+  sasl_callback_ft cb = NULL;
   sasl_getopt_t *getopt;
   char *default_path = NULL;
   const char *path;
@@ -190,8 +193,9 @@ int _sasldb_putdata(const sasl_utils_t *utils,
   path = default_path;
 
   if (utils->getcallback(conn, SASL_CB_GETOPT,
-			 (sasl_callback_ft *)&getopt, &cntxt) == SASL_OK) {
+			 &cb, &cntxt) == SASL_OK && cb) {
       const char *p;
+      getopt = (sasl_getopt_t *)(void (*)(void))cb;
       if (getopt(cntxt, NULL, "sasldb_path", &p, NULL) == SASL_OK 
 	  && p != NULL && *p != 0) {
           path = p;
@@ -244,6 +248,7 @@ LIBSASL_API int _sasl_check_db(const sasl_utils_t *utils,
     const char *path;
     int ret;
     void *cntxt;
+    sasl_callback_ft cb = NULL;
     sasl_getopt_t *getopt;
     sasl_verifyfile_t *vf;
 
@@ -254,22 +259,27 @@ LIBSASL_API int _sasl_check_db(const sasl_utils_t *utils,
     path = default_path;
 
     if (utils->getcallback(conn, SASL_CB_GETOPT,
-			   (sasl_callback_ft *)&getopt, &cntxt) == SASL_OK) {
+			   &cb, &cntxt) == SASL_OK && cb) {
 	const char *p;
+	getopt = (sasl_getopt_t *)(void (*)(void))cb;
 	if (getopt(cntxt, NULL, "sasldb_path", &p, NULL) == SASL_OK 
 	    && p != NULL && *p != 0) {
 	    path = p;
 	}
     }
 
+    cb = NULL;
     ret = utils->getcallback(NULL, SASL_CB_VERIFYFILE,
-			     (sasl_callback_ft *)&vf, &cntxt);
-    if(ret != SASL_OK) {
+			     &cb, &cntxt);
+    if(ret != SASL_OK || !cb) {
+	if (ret == SASL_OK)
+	    ret = SASL_FAIL;
 	utils->seterror(conn, 0,
 			"No verifyfile callback");
 	goto cleanup;
     }
 
+    vf = (sasl_verifyfile_t *)(void (*)(void))cb;
     ret = vf(cntxt, path, SASL_VRFY_PASSWD);
     if (ret == SASL_OK) {
 	db_ok = 1;
@@ -298,6 +308,7 @@ LIBSASL_API sasldb_handle _sasldb_getkeyhandle(const sasl_utils_t *utils,
 {
     char *default_path;
     const char *path;
+    sasl_callback_ft cb = NULL;
     sasl_getopt_t *getopt;
     void *cntxt;
     GDBM_FILE db;
@@ -315,8 +326,9 @@ LIBSASL_API sasldb_handle _sasldb_getkeyhandle(const sasl_utils_t *utils,
     path = default_path;
 
     if (utils->getcallback(conn, SASL_CB_GETOPT,
-			   (sasl_callback_ft *)&getopt, &cntxt) == SASL_OK) {
+			   &cb, &cntxt) == SASL_OK && cb) {
 	const char *p;
+	getopt = (sasl_getopt_t *)(void (*)(void))cb;
 	if (getopt(cntxt, NULL, "sasldb_path", &p, NULL) == SASL_OK 
 	    && p != NULL && *p != 0) {
 	    path = p;

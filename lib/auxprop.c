@@ -841,7 +841,7 @@ int sasl_auxprop_add_plugin(const char *plugname,
     return SASL_OK;
 }
 
-void _sasl_auxprop_free() 
+void _sasl_auxprop_free(void)
 {
     auxprop_plug_list_t *ptr, *ptr_next;
     
@@ -916,9 +916,8 @@ int _sasl_auxprop_lookup(sasl_server_params_t *sparams,
     auxprop_plug_list_t *ptr;
     int result = SASL_NOMECH;
 
-    if(_sasl_getcallback(sparams->utils->conn,
-			 SASL_CB_GETOPT,
-			 (sasl_callback_ft *)&getopt,
+    if(_sasl_getcallback_getopt(sparams->utils->conn,
+			 &getopt,
 			 &context) == SASL_OK) {
 	ret = getopt(context, NULL, "auxprop_plugin", &plist, NULL);
 	if(ret != SASL_OK) plist = NULL;
@@ -1005,7 +1004,7 @@ int sasl_auxprop_store(sasl_conn_t *conn,
     }
     
     /* Pickup getopt callback from the connection, if conn is not NULL */
-    if(_sasl_getcallback(conn, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context) == SASL_OK) {
+    if(_sasl_getcallback_getopt(conn, &getopt, &context) == SASL_OK) {
 	ret = getopt(context, NULL, "auxprop_plugin", &plist, NULL);
 	if(ret != SASL_OK) plist = NULL;
     }

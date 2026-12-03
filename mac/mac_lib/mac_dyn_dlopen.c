@@ -275,8 +275,8 @@ int _macsasl_find_extensions_in_dir(short vref,long dir_id,
 
 /* gets the list of mechanisms */
 int _sasl_load_plugins(const add_plugin_list_t *entrypoints,
-			const sasl_callback_t *getpath_cb,
-			const sasl_callback_t *verifyfile_cb)
+			const _sasl_getpath_cb_t *getpath_cb,
+			const _sasl_verifyfile_cb_t *verifyfile_cb)
 {
 	int rc;
 	short extensions_vref;

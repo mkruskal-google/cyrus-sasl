@@ -329,6 +329,7 @@ int _plug_get_simple(const sasl_utils_t *utils, unsigned int id, int required,
 {
 
     int ret = SASL_FAIL;
+    sasl_callback_ft cb = NULL;
     sasl_getsimple_t *simple_cb;
     void *simple_context;
     sasl_interact_t *prompt;
@@ -350,12 +351,13 @@ int _plug_get_simple(const sasl_utils_t *utils, unsigned int id, int required,
     }
   
     /* Try to get the callback... */
-    ret = utils->getcallback(utils->conn, id, (sasl_callback_ft *)&simple_cb, &simple_context);
+    ret = utils->getcallback(utils->conn, id, &cb, &simple_context);
 
     if (ret == SASL_FAIL && !required)
 	return SASL_OK;
 
-    if (ret == SASL_OK && simple_cb) {
+    if (ret == SASL_OK && cb) {
+	simple_cb = (sasl_getsimple_t *)(void (*)(void))cb;
 	ret = simple_cb(simple_context, id, result, NULL);
 	if (ret != SASL_OK)
 	    return ret;
@@ -376,6 +378,7 @@ int _plug_get_password(const sasl_utils_t *utils, sasl_secret_t **password,
 		       unsigned int *iscopy, sasl_interact_t **prompt_need)
 {
     int ret = SASL_FAIL;
+    sasl_callback_ft cb = NULL;
     sasl_getsecret_t *pass_cb;
     void *pass_context;
     sasl_interact_t *prompt;
@@ -412,9 +415,10 @@ int _plug_get_password(const sasl_utils_t *utils, sasl_secret_t **password,
 
     /* Try to get the callback... */
     ret = utils->getcallback(utils->conn, SASL_CB_PASS,
-			     (sasl_callback_ft *)&pass_cb, &pass_context);
+			     &cb, &pass_context);
 
-    if (ret == SASL_OK && pass_cb) {
+    if (ret == SASL_OK && cb) {
+	pass_cb = (sasl_getsecret_t *)(void (*)(void))cb;
 	ret = pass_cb(utils->conn, pass_context, SASL_CB_PASS, password);
 	if (ret != SASL_OK)
 	    return ret;
@@ -436,6 +440,7 @@ int _plug_challenge_prompt(const sasl_utils_t *utils, unsigned int id,
 			   const char **result, sasl_interact_t **prompt_need)
 {
     int ret = SASL_FAIL;
+    sasl_callback_ft cb = NULL;
     sasl_chalprompt_t *chalprompt_cb;
     void *chalprompt_context;
     sasl_interact_t *prompt;
@@ -458,9 +463,10 @@ int _plug_challenge_prompt(const sasl_utils_t *utils, unsigned int id,
 
     /* Try to get the callback... */
     ret = utils->getcallback(utils->conn, id,
-			     (sasl_callback_ft *)&chalprompt_cb, &chalprompt_context);
+			     &cb, &chalprompt_context);
 
-    if (ret == SASL_OK && chalprompt_cb) {
+    if (ret == SASL_OK && cb) {
+	chalprompt_cb = (sasl_chalprompt_t *)(void (*)(void))cb;
 	ret = chalprompt_cb(chalprompt_context, id,
 			    challenge, promptstr, NULL, result, NULL);
 	if (ret != SASL_OK)
@@ -482,6 +488,7 @@ int _plug_get_realm(const sasl_utils_t *utils, const char **availrealms,
 		    const char **realm, sasl_interact_t **prompt_need)
 {
     int ret = SASL_FAIL;
+    sasl_callback_ft cb = NULL;
     sasl_getrealm_t *realm_cb;
     void *realm_context;
     sasl_interact_t *prompt;
@@ -504,9 +511,10 @@ int _plug_get_realm(const sasl_utils_t *utils, const char **availrealms,
 
     /* Try to get the callback... */
     ret = utils->getcallback(utils->conn, SASL_CB_GETREALM,
-			     (sasl_callback_ft *)&realm_cb, &realm_context);
+			     &cb, &realm_context);
 
-    if (ret == SASL_OK && realm_cb) {
+    if (ret == SASL_OK && cb) {
+	realm_cb = (sasl_getrealm_t *)(void (*)(void))cb;
 	ret = realm_cb(realm_context, SASL_CB_GETREALM, availrealms, realm);
 	if (ret != SASL_OK)
 	    return ret;

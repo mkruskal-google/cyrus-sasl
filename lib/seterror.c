@@ -120,7 +120,7 @@ void sasl_seterror(sasl_conn_t *conn,
 #ifndef SASL_OSX_CFMGLUE
       if(!(flags & SASL_NOLOG)) {
 	  /* See if we have a logging callback... */
-	  result = _sasl_getcallback(NULL, SASL_CB_LOG, (sasl_callback_ft *)&log_cb, &log_ctx);
+	  result = _sasl_getcallback_log(NULL, &log_cb, &log_ctx);
 	  if (result == SASL_OK && ! log_cb)
 	      result = SASL_FAIL;
 	  if (result != SASL_OK)
@@ -249,7 +249,7 @@ void sasl_seterror(sasl_conn_t *conn,
 #ifndef SASL_OSX_CFMGLUE
   if(!(flags & SASL_NOLOG)) {
       /* See if we have a logging callback... */
-      result = _sasl_getcallback(conn, SASL_CB_LOG, (sasl_callback_ft *)&log_cb, &log_ctx);
+      result = _sasl_getcallback_log(conn, &log_cb, &log_ctx);
       if (result == SASL_OK && ! log_cb)
 	  result = SASL_FAIL;
       if (result != SASL_OK)

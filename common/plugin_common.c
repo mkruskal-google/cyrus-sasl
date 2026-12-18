@@ -66,12 +66,17 @@
 #include <errno.h>
 #include <ctype.h>
 #include <stdio.h>
+#include <string.h>
+#ifdef HAVE_STRINGS_H
+#include <strings.h>
+#endif
 
 #ifdef HAVE_INTTYPES_H
 #include <inttypes.h>
 #endif
 
 #include "plugin_common.h"
+#include "saslprep.h"
 
 /* translate IPv4 mapped IPv6 address to IPv4 address */
 static void sockaddr_unmapped(
@@ -375,6 +380,19 @@ int _plug_get_simple(const sasl_utils_t *utils, unsigned int id, int required,
 int _plug_get_password(const sasl_utils_t *utils, sasl_secret_t **password,
 		       unsigned int *iscopy, sasl_interact_t **prompt_need)
 {
+    return _plug_get_secret(utils, SASL_CB_PASS, password, iscopy,
+			    prompt_need);
+}
+
+/*
+ * Get the sasl_secret_t given by the prompt or the callback with this
+ * id: SASL_CB_PASS or another sasl_getsecret_t, such as
+ * SASL_CB_OAUTHBEARER_TOKEN.
+ */
+int _plug_get_secret(const sasl_utils_t *utils, unsigned int id,
+		     sasl_secret_t **password, unsigned int *iscopy,
+		     sasl_interact_t **prompt_need)
+{
     int ret = SASL_FAIL;
     sasl_getsecret_t *pass_cb;
     void *pass_context;
@@ -384,12 +402,12 @@ int _plug_get_password(const sasl_utils_t *utils, sasl_secret_t **password,
     *iscopy = 0;
 
     /* see if we were given the password in the prompt */
-    prompt = _plug_find_prompt(prompt_need, SASL_CB_PASS);
+    prompt = _plug_find_prompt(prompt_need, id);
     if (prompt != NULL) {
 	/* We prompted, and got.*/
 	
 	if (!prompt->result) {
-	    SETERROR(utils, "Unexpectedly missing a prompt result in _plug_get_password");
+	    SETERROR(utils, "Unexpectedly missing a prompt result in _plug_get_secret");
 	    return SASL_BADPARAM;
 	}
       
@@ -411,11 +429,11 @@ int _plug_get_password(const sasl_utils_t *utils, sasl_secret_t **password,
     }
 
     /* Try to get the callback... */
-    ret = utils->getcallback(utils->conn, SASL_CB_PASS,
+    ret = utils->getcallback(utils->conn, id,
 			     (sasl_callback_ft *)&pass_cb, &pass_context);
 
     if (ret == SASL_OK && pass_cb) {
-	ret = pass_cb(utils->conn, pass_context, SASL_CB_PASS, password);
+	ret = pass_cb(utils->conn, pass_context, (int) id, password);
 	if (ret != SASL_OK)
 	    return ret;
 
@@ -727,7 +745,7 @@ int _plug_parseuser(const sasl_utils_t *utils,
 		    const char *serverFQDN, const char *input)
 {
     int ret;
-    char *r;
+    const char *r;
 
     if(!user || !serverFQDN) {
 	PARAMERROR( utils );
@@ -748,17 +766,15 @@ int _plug_parseuser(const sasl_utils_t *utils,
 	    ret = _plug_strdup(utils, input, user, NULL);
 	}
     } else {
-	r++;
-	ret = _plug_strdup(utils, r, realm, NULL);
-	*--r = '\0';
+	ret = _plug_strdup(utils, r + 1, realm, NULL);
 	*user = utils->malloc(r - input + 1);
 	if (*user) {
-	    strncpy(*user, input, r - input +1);
+	    memcpy(*user, input, r - input);
+	    (*user)[r - input] = '\0';
 	} else {
 	    MEMERROR( utils );
 	    ret = SASL_NOMEM;
 	}
-	*r = '@';
     }
 
     return ret;
@@ -918,3 +934,52 @@ unsigned int plug_sleep (unsigned int seconds)
     return 0;
 }
 #endif
+
+/*
+ * Look up the "saslprep" option.  Returns SASL_OK and the mode, or
+ * SASL_FAIL (logged) for an unknown value or "icu" without ICU support.
+ *
+ * Declared in saslprep.h but defined here rather than in saslprep.c:
+ * every plugin links plugin_common, but only those that prepare strings
+ * (SCRAM) link saslprep.c, and with it ICU.  PLAIN only needs the mode,
+ * so keeping this here spares it ICU.
+ */
+int _plug_saslprep_mode(const sasl_utils_t *utils, const char *plugin_name,
+			int *mode)
+{
+    const char *value = NULL;
+
+#ifdef HAVE_ICU
+    *mode = SASLPREP_ICU;
+#else
+    *mode = SASLPREP_RAW;
+#endif
+
+    if (utils->getopt) {
+	utils->getopt(utils->getopt_context, plugin_name, "saslprep",
+		      &value, NULL);
+    }
+    if (value == NULL || *value == '\0') {
+	return SASL_OK;
+    }
+
+    if (strcasecmp(value, "raw") == 0) {
+	*mode = SASLPREP_RAW;
+    } else if (strcasecmp(value, "ascii") == 0) {
+	*mode = SASLPREP_ASCII;
+    } else if (strcasecmp(value, "icu") == 0) {
+#ifdef HAVE_ICU
+	*mode = SASLPREP_ICU;
+#else
+	utils->log(utils->conn, SASL_LOG_ERR,
+		   "saslprep: \"icu\" requested, but built without ICU");
+	return SASL_FAIL;
+#endif
+    } else {
+	utils->log(utils->conn, SASL_LOG_ERR,
+		   "saslprep: unknown value \"%s\"", value);
+	return SASL_FAIL;
+    }
+
+    return SASL_OK;
+}

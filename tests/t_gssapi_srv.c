@@ -43,7 +43,7 @@ static int setup_socket(void)
     if (ret != 0) s_error("setsockopt", 0, 0, errno);
 
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = inet_addr("127.0.0.9");
+    addr.sin_addr.s_addr = inet_addr(test_addr());
     addr.sin_port = htons(9000);
 
     ret = bind(sock, (struct sockaddr *)&addr, sizeof(addr));
@@ -151,10 +151,10 @@ int main(int argc, char *argv[])
 
     /* initialize the sasl library */
     callbacks[0].id = SASL_CB_GETPATH;
-    callbacks[0].proc = (sasl_callback_ft)&getpath;
+    callbacks[0].proc = SASL_CB_PROC(&getpath);
     callbacks[0].context = NULL;
     callbacks[1].id = SASL_CB_GETOPT;
-    callbacks[1].proc = (sasl_callback_ft)&test_getopt;
+    callbacks[1].proc = SASL_CB_PROC(&test_getopt);
     callbacks[1].context = NULL;
     callbacks[2].id = SASL_CB_LIST_END;
     callbacks[2].proc = NULL;

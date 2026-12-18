@@ -56,7 +56,12 @@ if BUILD_LIBOBJ
 COMPAT_OBJS = $(top_builddir)/lib/libobj.la
 endif
 PLUGIN_COMMON_OBJS = $(top_builddir)/common/libplugin_common.la
+if HAVE_OPENSSL
 CRYPTO_COMPAT_OBJS = $(top_builddir)/common/libcrypto_compat.la
+else
+CRYPTO_COMPAT_OBJS =
+endif
+SASLPREP_OBJS = $(top_builddir)/common/libsaslprep.la
 
 EXTRA_DIST = makeinit.sh NTMakefile
 noinst_SCRIPTS = makeinit.sh
@@ -73,13 +78,17 @@ endif
 plugindir = @plugindir@
 plugin_LTLIBRARIES = @SASL_MECHS@
 
-EXTRA_LTLIBRARIES = libplain.la libanonymous.la \
+EXTRA_LTLIBRARIES = libplain.la libanonymous.la liboauthbearer.la \
 	libgs2.la libgssapiv2.la \
 	libscram.la libsasldb.la libsql.la libldapdb.la libopaque.la
 
 libplain_la_SOURCES = plain.c plain_init.c
 libplain_la_DEPENDENCIES = $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
 libplain_la_LIBADD = $(LIB_SOCKET) $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
+
+liboauthbearer_la_SOURCES = oauthbearer.c oauthbearer_init.c
+liboauthbearer_la_DEPENDENCIES = $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
+liboauthbearer_la_LIBADD = $(LIB_SOCKET) $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
 
 libanonymous_la_SOURCES = anonymous.c anonymous_init.c
 libanonymous_la_DEPENDENCIES = $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
@@ -94,8 +103,8 @@ libgssapiv2_la_DEPENDENCIES = $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
 libgssapiv2_la_LIBADD = $(GSSAPIBASE_LIBS) $(GSSAPI_LIBS) $(LIB_SOCKET) $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
 
 libscram_la_SOURCES = scram.c scram_init.c
-libscram_la_DEPENDENCIES = $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
-libscram_la_LIBADD = $(SCRAM_LIBS) $(LIB_SOCKET) $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
+libscram_la_DEPENDENCIES = $(COMPAT_OBJS) $(SASLPREP_OBJS) $(PLUGIN_COMMON_OBJS) $(top_builddir)/common/libsasl_crypto.la
+libscram_la_LIBADD = $(SCRAM_LIBS) $(LIB_SOCKET) $(COMPAT_OBJS) $(SASLPREP_OBJS) $(PLUGIN_COMMON_OBJS) $(top_builddir)/common/libsasl_crypto.la
 
 libopaque_la_SOURCES = opaque.c opaque.h opaque_init.c $(OPAQUE_INTERNAL_IMPL_SRC)
 libopaque_la_DEPENDENCIES = $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS) $(CRYPTO_COMPAT_OBJS)
@@ -120,7 +129,7 @@ libsql_la_LIBADD = $(COMPAT_OBJS) $(PLUGIN_COMMON_OBJS)
 # Instructions for making the _init files
 
 init_src=anonymous_init.c scram_init.c gs2_init.c gssapiv2_init.c \
-plain_init.c opaque_init.c \
+plain_init.c opaque_init.c oauthbearer_init.c \
 sasldb_init.c sql_init.c ldapdb_init.c
 
 

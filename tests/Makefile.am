@@ -42,7 +42,7 @@
 #
 ################################################################
 
-AM_CPPFLAGS=-I$(top_srcdir)/include -DPLUGINDIR='"$(abs_top_builddir)/plugins/.libs"'
+AM_CPPFLAGS=-I$(top_srcdir)/include -I$(top_srcdir)/common -DPLUGINDIR='"$(abs_top_builddir)/plugins/.libs"'
 
 COMMON_LDADD = ../lib/libsasl2.la $(GSSAPIBASE_LIBS) $(GSSAPI_LIBS) $(LIB_SOCKET)
 
@@ -77,17 +77,77 @@ t_cli_LDADD = $(COMMON_LDADD)
 t_initrace_SOURCES = t_initrace.c
 t_initrace_LDADD = $(COMMON_LDADD)
 
-check_PROGRAMS = \
+t_oldplug_SOURCES = t_oldplug.c
+t_oldplug_LDADD = $(COMMON_LDADD)
+
+t_connerr_SOURCES = t_connerr.c
+t_connerr_LDADD = $(COMMON_LDADD)
+
+t_oauthbearer_SOURCES = t_oauthbearer.c
+t_oauthbearer_CPPFLAGS = $(AM_CPPFLAGS) \
+	-DT_BUILD_PLUGINDIR='"$(abs_top_builddir)/plugins/.libs"'
+t_oauthbearer_LDADD = $(COMMON_LDADD)
+
+check_PROGRAMS = t_crypto \
 	t_gssapi_cli \
 	t_gssapi_srv \
 	t_srv \
 	t_cli \
 	t_initrace \
+	t_oldplug \
+	t_connerr \
+	t_format \
+	t_setpass \
+	t_checkpass \
+	t_syslog \
+	t_plugdir \
+	t_mechlist \
+	t_oauthbearer \
 	$(NULL)
+
+t_format_SOURCES = t_format.c
+t_format_LDADD = $(COMMON_LDADD)
+
+t_setpass_SOURCES = t_setpass.c
+t_setpass_LDADD = $(COMMON_LDADD)
+
+t_checkpass_SOURCES = t_checkpass.c
+t_checkpass_LDADD = $(COMMON_LDADD)
+
+t_syslog_SOURCES = t_syslog.c
+t_syslog_LDADD = $(COMMON_LDADD)
+
+t_plugdir_SOURCES = t_plugdir.c
+t_plugdir_LDADD = $(COMMON_LDADD)
+
+t_mechlist_SOURCES = t_mechlist.c
+t_mechlist_LDADD = $(COMMON_LDADD)
+
+t_crypto_SOURCES = t_crypto.c
+t_crypto_LDADD = ../common/libsasl_crypto.la $(CRYPTO_LIBS) $(LIB_SOCKET)
+
+TESTS = t_crypto t_oldplug t_connerr t_format t_setpass t_checkpass t_syslog t_mechlist t_oauthbearer
+if HAVE_CNG
+check_PROGRAMS += t_cng
+TESTS += t_cng
+t_cng_SOURCES = t_cng.c
+t_cng_LDADD = ../common/libsasl_crypto.la $(CRYPTO_LIBS)
+endif
+if SCRAM
+check_PROGRAMS += t_scram
+TESTS += t_scram t_scram_global.sh
+t_scram_SOURCES = t_scram.c ../plugins/scram.c
+t_scram_LDADD = ../lib/libsasl2.la ../common/libsaslprep.la ../common/libplugin_common.la ../common/libsasl_crypto.la $(SCRAM_LIBS) $(LIB_SOCKET)
+endif
+
+if SASLAUTHD
+TESTS += t_saslauthd_opts.sh
+endif
 
 noinst_PROGRAMS = $(check_PROGRAMS)
 
-EXTRA_DIST = \
+EXTRA_DIST = t_scram_global.sh \
+	t_saslauthd_opts.sh \
 	runtests.py \
 	conformance/README.md \
 	conformance/krb5env.py \
@@ -99,6 +159,7 @@ EXTRA_DIST = \
 	conformance/test_gssapi.py \
 	conformance/test_interop.py \
 	conformance/test_plain.py \
+	conformance/test_random.py \
 	conformance/test_scram.py \
 	conformance/test_tls_cbind.py \
 	conformance/tlsenv.py \
@@ -124,12 +185,13 @@ check-conformance: $(check_PROGRAMS)
 
 .PHONY: check-conformance
 
-check: check-conformance
+check-local: check-conformance
 if MACOSX
 # skip Mac OSX for now
 else
 	T_PLUGINDIR=$(abs_top_builddir)/plugins/.libs ./t_initrace || test $$? -eq 77
-	$(srcdir)/runtests.py $(CHECKARGS)
+	T_PLUGINDIR=$(abs_top_builddir)/plugins/.libs ./t_plugdir || test $$? -eq 77
+	$(PYTHON3) $(srcdir)/runtests.py $(CHECKARGS)
 endif
 
 # runtests.py works in .tests

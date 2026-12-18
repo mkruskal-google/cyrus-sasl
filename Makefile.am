@@ -93,6 +93,7 @@ dist_man3_MANS = \
     man/sasl_errors.3 \
     man/sasl_errstring.3 \
     man/sasl_getconfpath_t.3 \
+    man/sasl_getcrypto_t.3 \
     man/sasl_getopt_t.3 \
     man/sasl_getpath_t.3 \
     man/sasl_getprop.3 \
@@ -105,6 +106,7 @@ dist_man3_MANS = \
     man/sasl_log_t.3 \
     man/sasl_server_init.3 \
     man/sasl_server_new.3 \
+    man/sasl_server_oauthbearer_t.3 \
     man/sasl_server_start.3 \
     man/sasl_server_step.3 \
     man/sasl_server_userdb_checkpass_t.3 \
@@ -114,19 +116,8 @@ dist_man3_MANS = \
     man/sasl_user_exists.3 \
     man/sasl_verifyfile_t.3
 
-%.1: man/.sphinx-build.stamp
-	@$(MKDIR_P) $(@D)
-	$(AM_V_GEN)touch $@
-
-%.3: man/.sphinx-build.stamp
-	@$(MKDIR_P) $(@D)
-	$(AM_V_GEN)touch $@
-
-%.5: man/.sphinx-build.stamp
-	@$(MKDIR_P) $(@D)
-	$(AM_V_GEN)touch $@
-
-%.8: man/.sphinx-build.stamp
+# An explicit rule, not a pattern rule: BSD make has no pattern rules.
+$(dist_man3_MANS): man/.sphinx-build.stamp
 	@$(MKDIR_P) $(@D)
 	$(AM_V_GEN)touch $@
 

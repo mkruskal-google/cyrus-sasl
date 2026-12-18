@@ -50,6 +50,15 @@ SASL Library
 
    Default: 1 (SASL_LOG_ERR)
 
+.. option:: syslog_facility [<facility>]
+
+   Syslog facility used by the library's default logger, when the
+   application has no ``SASL_CB_LOG`` callback: one of ``auth``,
+   ``authpriv``, ``daemon``, ``mail``, ``news``, ``user`` or
+   ``local0`` through ``local7``.
+
+   Default: auth
+
 .. option:: mech_list [<mechanism list>]
 
    Whitespace separated list of mechanisms to allow (e.g. 'plain
@@ -76,6 +85,41 @@ SASL Library
 .. option:: saslauthd_path [<path>]
 
    Path to saslauthd run directory (**including** the "/mux" named pipe)
+
+.. option:: saslprep [icu|ascii|raw]
+
+   How SCRAM prepares usernames and passwords, which RFC 5802 requires to
+   be SASLprep'd (RFC 4013). Applies to both clients and servers.
+
+   * ``icu``: full SASLprep using ICU. Input that SASLprep rejects
+     (invalid UTF-8, prohibited or unassigned characters) is refused.
+     Only available when built with ICU (``--with-icu``).
+   * ``ascii``: refuse non-ASCII and control characters, the alternative
+     RFC 5802 allows when SASLprep isn't available.
+   * ``raw``: use the octets as given, as earlier releases did. Not
+     conformant: a password that SASLprep changes won't match a peer
+     that prepares it.
+
+   Unless this is ``raw``, PLAIN also refuses messages that aren't valid
+   UTF-8.
+
+   Default: ``icu`` when built with ICU, otherwise ``raw``
+
+.. option:: scram_secret_generate [yes|no]
+
+   When a password is set, also store a SCRAM secret (``authPassword``):
+   a salted, iterated hash SCRAM authenticates with, instead of the
+   plaintext ``userPassword``.  See :ref:`the FAQ <faq-plaintext>` for
+   storing no plaintext at all.
+
+   Default: no
+
+.. option:: scram_iteration_counter [<number>]
+
+   Iterations for the SCRAM secrets the server generates, from 4096 to
+   10000000.
+
+   Default: 4096
 
 Auxiliary Property Plugin
 =========================
@@ -108,7 +152,7 @@ GSSAPI
    %p PID process ID of the executing process
    %% a literal %
 
-   Note that not all formatting options may not be available for all target
+   Note that not all formatting options may be available for all target
    environments. See the log files for indications in run-time. If this
    option can not be parsed correctly credentials cache will fall-back to
    the contents of the KRB5CCNAME environment variable, if it is set.
@@ -141,6 +185,26 @@ GSSAPI
    principal name must be in GSS_C_NT_HOSTBASED_SERVICE form, e.g.
    "someservice@someinstance" or "someservice", or the string "*", which
    causes the server to accept any valid principal present in its keytab.
+
+   Default: <SASL Service Name>@<Server FQDN>
+
+.. option:: gssapi_client_principal [<principal>]
+
+   Client principal to authenticate as, such as "HOST$@EXAMPLE.ORG".  The
+   client uses this principal's credentials from the credential cache or
+   the client keytab (KRB5_CLIENT_KTNAME) instead of the default ones.
+   This is a client option: the application must supply it through its
+   getopt callback.  It doesn't change the authorization identity.
+
+   Default: the credential cache's principal, or the first principal in
+   the client keytab
+
+.. option:: gssapi_target_principal [<principal>]
+
+   Kerberos principal of the server, such as "imap/mail.example.org@EXAMPLE.ORG".
+   Use this when the server's principal doesn't match the host name the
+   client connects to.  This is a client option: the application must
+   supply it through its getopt callback.
 
    Default: <SASL Service Name>@<Server FQDN>
 
@@ -260,6 +324,18 @@ stored.  The slapd.conf will need to map these usernames to LDAP DNs:
    sasl-regexp uid=(.*),cn=external,cn=auth
        ldap:///dc=example,dc=com??sub?(uid=$1)
 
+OAUTHBEARER
+===========
+
+.. option:: oauthbearer_openid_configuration [<URL>]
+
+   URL of the authorization server's OpenID Connect discovery document,
+   sent to a client whose token is rejected, so it can find where to get
+   a new one.  For example,
+   ``https://sso.example.org/.well-known/openid-configuration``.
+
+   Default: none
+
 SASLDB
 ======
 
@@ -305,7 +381,10 @@ SQL Plugin
 
 .. option:: sql_hostnames [<list of SQL servers>]
 
-   Comma separated list of SQL servers (in host[:port] format).
+   Comma separated list of SQL servers (in host[:port] format).  For
+   MySQL and PostgreSQL, an entry that starts with ``/`` is a Unix
+   socket: the socket file for MySQL, or the directory that holds it
+   for PostgreSQL.
 
 .. option:: sql_user <username>
 

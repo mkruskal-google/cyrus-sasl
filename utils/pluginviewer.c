@@ -339,6 +339,11 @@ list_installed_auxprop_mechanisms (
 	return;
     }
 
+    /* Some auxprop plugins, such as macOS's, have no name. */
+    if (m->name == NULL) {
+	return;
+    }
+
     if (*list_of_mechs == NULL) {
 	*list_of_mechs = strdup(m->name);
     } else {
@@ -368,7 +373,7 @@ main(int argc, char *argv[])
   int count;
   sasl_callback_t callbacks[N_CALLBACKS], *callback;
   char *searchpath = NULL;
-  char *service = "test";
+  const char *service = "test";
   char * list_of_server_mechs = NULL;
   char * list_of_client_mechs = NULL;
   char * list_of_auxprop_mechs = NULL;
@@ -552,14 +557,14 @@ main(int argc, char *argv[])
 
     /* log */
     callback->id = SASL_CB_LOG;
-    callback->proc = (sasl_callback_ft)&sasl_my_log;
+    callback->proc = SASL_CB_PROC(&sasl_my_log);
     callback->context = NULL;
     ++callback;
       
     /* getpath */
     if (searchpath) {
         callback->id = SASL_CB_GETPATH;
-        callback->proc = (sasl_callback_ft)&getpath;
+        callback->proc = SASL_CB_PROC(&getpath);
         callback->context = searchpath;
         ++callback;
     }
@@ -568,7 +573,7 @@ main(int argc, char *argv[])
     /* NOTE: this will return "sasl_mech" option, however this HAS NO EFFECT
        on client side SASL plugins, which just never query this option */
     callback->id = SASL_CB_GETOPT;
-    callback->proc = (sasl_callback_ft)&plugview_sasl_getopt;
+    callback->proc = SASL_CB_PROC(&plugview_sasl_getopt);
     callback->context = NULL;
     ++callback;
 

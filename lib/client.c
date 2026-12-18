@@ -229,6 +229,15 @@ int sasl_client_add_plugin(const char *plugname,
 
     for (lupe=0; lupe < plugcount; lupe++, pluglist++)
     {
+	if (_sasl_is_removed_mech(pluglist->mech_name)) {
+	    _sasl_log(NULL, SASL_LOG_WARN,
+		      "%s: %s is no longer supported; not loading it",
+		      plugname, pluglist->mech_name);
+	    if (pluglist->mech_free)
+		pluglist->mech_free(pluglist->glob_context, cmechlist->utils);
+	    continue;
+	}
+
 	mech = sasl_ALLOC(sizeof(cmechanism_t));
 	if (!mech) return SASL_NOMEM;
 
@@ -288,13 +297,26 @@ client_idle(sasl_conn_t *conn)
  *  ...
  */
 
+static int client_add_plugin_ep(const char *plugname, void *entry_point)
+{
+  return sasl_client_add_plugin(plugname,
+				(sasl_client_plug_init_t *)entry_point);
+}
+
+static int client_canonuser_add_plugin_ep(const char *plugname,
+					  void *entry_point)
+{
+  return sasl_canonuser_add_plugin(plugname,
+				   (sasl_canonuser_init_t *)entry_point);
+}
+
 /* Called with the init lock held, when the client side isn't active. */
 static int client_init(const sasl_callback_t *callbacks)
 {
   int ret;
   const add_plugin_list_t ep_list[] = {
-      { "sasl_client_plug_init", (add_plugin_t *)sasl_client_add_plugin },
-      { "sasl_canonuser_init", (add_plugin_t *)sasl_canonuser_add_plugin },
+      { "sasl_client_plug_init", client_add_plugin_ep },
+      { "sasl_canonuser_init", client_canonuser_add_plugin_ep },
       { NULL, NULL }
   };
 
@@ -477,19 +499,23 @@ int sasl_client_new(const char *service,
   conn->mech = NULL;
 
   conn->cparams=sasl_ALLOC(sizeof(sasl_client_params_t));
-  if (conn->cparams==NULL) 
-      MEMERROR(*pconn);
+  if (conn->cparams==NULL) {
+      result = SASL_NOMEM;
+      goto failed_client_new;
+  }
   memset(conn->cparams,0,sizeof(sasl_client_params_t));
 
   result = _sasl_conn_init(*pconn, service, flags, SASL_CONN_CLIENT,
 			   &client_idle, serverFQDN,
 			   iplocalport, ipremoteport,
 			   prompt_supp, &global_callbacks_client);
-  if (result != SASL_OK) RETURN_VAL(*pconn, result);
-  
+  if (result != SASL_OK)
+      goto failed_client_new;
+
   utils = _sasl_alloc_utils(*pconn, &global_callbacks_client);
   if (utils == NULL) {
-      MEMERROR(*pconn);
+      result = SASL_NOMEM;
+      goto failed_client_new;
   }
   
   utils->conn= *pconn;
@@ -552,7 +578,7 @@ int sasl_client_new(const char *service,
   }
 
   if (conn->mech_list == NULL) {
-      sasl_seterror(*pconn, 0, "No worthy mechs found");
+      sasl_seterror(*pconn, 0, "No client mechanisms loaded or allowed by client_mech_list");
       result = SASL_NOMECH;
       goto failed_client_new;
   }
@@ -573,11 +599,13 @@ int sasl_client_new(const char *service,
   if (result == SASL_OK) return SASL_OK;
 
 failed_client_new:
-  /* result isn't SASL_OK */
-  _sasl_conn_dispose(*pconn);
+  /* result isn't SASL_OK.  client_dispose(), not just
+   * _sasl_conn_dispose(): cparams, utils and mech_list are ours. */
+  client_dispose(*pconn);
   sasl_FREE(*pconn);
   *pconn = NULL;
-  _sasl_log(NULL, SASL_LOG_ERR, "Out of memory in sasl_client_new");
+  if (result == SASL_NOMEM)
+      _sasl_log(NULL, SASL_LOG_ERR, "Out of memory in sasl_client_new");
   return result;
 }
 
@@ -764,6 +792,7 @@ int sasl_client_start(sasl_conn_t *conn,
     sasl_client_conn_t *c_conn = (sasl_client_conn_t *) conn;
     char *ordered_mechs = NULL, *name;
     cmechanism_t *m = NULL, *bestm = NULL;
+    const char *why = NULL;
     size_t i, list_len, name_len;
     sasl_ssf_t minssf = 0;
     int result, server_can_cb = 0;
@@ -817,8 +846,11 @@ int sasl_client_start(sasl_conn_t *conn,
     if (result != 0)
 	goto done;
 
+    m = c_conn->mech_list;
+ choosemech:
+    bestm = NULL;
     /* for each mechanism in client's list */
-    for (m = c_conn->mech_list; !bestm && m != NULL; m = m->next) {
+    for (; !bestm && m != NULL; m = m->next) {
 
         for (i = 0, name = ordered_mechs; i < list_len; i++, name += name_len + 1) {
             unsigned myflags;
@@ -837,12 +869,16 @@ int sasl_client_start(sasl_conn_t *conn,
 	    }
 
 	    /* Do we have the prompts for it? */
-	    if (!have_prompts(conn, m->m.plug))
+	    if (!have_prompts(conn, m->m.plug)) {
+		why = "a callback it needs is missing";
 		break;
+	    }
 
 	    /* Is it strong enough? */
-	    if (minssf > m->m.plug->max_ssf)
+	    if (minssf > m->m.plug->max_ssf) {
+		why = "its max SSF is below min_ssf";
 		break;
+	    }
 
 	    myflags = conn->props.security_flags;
 
@@ -859,28 +895,33 @@ int sasl_client_start(sasl_conn_t *conn,
 
 	    /* Does it meet our security properties? */
 	    if (((myflags ^ m->m.plug->security_flags) & myflags) != 0) {
+		why = "it lacks a required security flag";
 		break;
 	    }
 
 	    /* Can we meet it's features? */
 	    if (cbindingdisp == SASL_CB_DISP_USED &&
 		!(m->m.plug->features & SASL_FEAT_CHANNEL_BINDING)) {
+		why = "channel binding is required and it can't bind";
 		break;
 	    }
 
 	    if ((m->m.plug->features & SASL_FEAT_NEEDSERVERFQDN)
 		&& !conn->serverFQDN) {
+		why = "it needs the server's FQDN, which wasn't given";
 		break;
 	    }
 
 	    /* Can it meet our features? */
 	    if ((conn->flags & SASL_NEED_PROXY) &&
 		!(m->m.plug->features & SASL_FEAT_ALLOWS_PROXY)) {
+		why = "SASL_NEED_PROXY is set and it can't proxy";
 		break;
 	    }
 
 	    if ((conn->flags & SASL_NEED_HTTP) &&
 		!(m->m.plug->features & SASL_FEAT_SUPPORTS_HTTP)) {
+		why = "SASL_NEED_HTTP is set and it doesn't support HTTP";
 		break;
 	    }
 
@@ -897,10 +938,18 @@ int sasl_client_start(sasl_conn_t *conn,
 	    bestm = m;
 	    break;
 	}
+
+	/* Say why: "No worthy mechs found" alone doesn't (#872). */
+	if (why) {
+	    _sasl_log(conn, SASL_LOG_DEBUG,
+		      "sasl_client_start: skipping %s: %s",
+		      m->m.plug->mech_name, why);
+	    why = NULL;
+	}
     }
 
     if (bestm == NULL) {
-	sasl_seterror(conn, 0, "No worthy mechs found");
+	sasl_seterror(conn, 0, "No worthy mechs found (log_level 5 logs why)");
 	result = SASL_NOMECH;
 	goto done;
     }
@@ -949,6 +998,16 @@ int sasl_client_start(sasl_conn_t *conn,
     result = c_conn->mech->m.plug->mech_new(c_conn->mech->m.plug->glob_context,
 					  c_conn->cparams,
 					  &(conn->context));
+    /* An unavailable mechanism may be followed by another allowed choice.
+     * No protocol step has run yet. Retry only a clean SASL_NOMECH result;
+     * preserve other errors and contexts which still need disposal.
+     */
+    if (result == SASL_NOMECH && conn->context == NULL) {
+        c_conn->mech = NULL;
+        if (mech != NULL)
+            *mech = NULL;
+        goto choosemech;
+    }
     if (result != SASL_OK) goto done;
 
     /* do a step -- but only if we can do a client-send-first */

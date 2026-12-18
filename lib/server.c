@@ -168,26 +168,38 @@ int sasl_setpass(sasl_conn_t *conn,
     if ((flags & SASL_SET_DISABLE || !(flags & SASL_SET_NOPLAIN)) &&
 	sasl_auxprop_store(NULL, NULL, NULL) == SASL_OK) {
 
+	struct propctx *store_ctx;
+
 	tried_setpass++;
 
-	if (flags & SASL_SET_DISABLE) {
+	/* Store from a context of its own: the connection's holds whatever
+	   was looked up for it, and the store would write all of that back
+	   (an unset property is a delete), while the request would clear
+	   the connection's values. */
+	store_ctx = prop_new(0);
+	if (store_ctx == NULL) {
+	    result = SASL_NOMEM;
+	} else if (flags & SASL_SET_DISABLE) {
 	    pass = NULL;
 	    passlen = 0;
-	    result = prop_request(s_conn->sparams->propctx, user_delete_request);
+	    result = prop_request(store_ctx, user_delete_request);
 	} else {
-	    result = prop_request(s_conn->sparams->propctx, password_request);
+	    result = prop_request(store_ctx, password_request);
 	}
 	if (result == SASL_OK) {
 	    /* NOTE: When deleting users, this will work in a backward compatible way */
-	    result = prop_set(s_conn->sparams->propctx, SASL_AUX_PASSWORD_PROP,
+	    result = prop_set(store_ctx, SASL_AUX_PASSWORD_PROP,
 			      pass, passlen);
 	}
 	if (result == SASL_OK && flags & SASL_SET_DISABLE) {
-	    result = prop_set(s_conn->sparams->propctx, SASL_AUX_ALL,
+	    result = prop_set(store_ctx, SASL_AUX_ALL,
 			      NULL, 0);
 	}
 	if (result == SASL_OK) {
-	    result = sasl_auxprop_store(conn, s_conn->sparams->propctx, user);
+	    result = sasl_auxprop_store(conn, store_ctx, user);
+	}
+	if (store_ctx != NULL) {
+	    prop_dispose(&store_ctx);
 	}
 	if (result != SASL_OK) {
 	    _sasl_log(conn, SASL_LOG_ERR,
@@ -333,10 +345,13 @@ static void server_dispose(sasl_conn_t *pconn)
 	s_conn->mech_contexts = NULL;
     }
   
-    _sasl_free_utils(&s_conn->sparams->utils);
+    /* sparams can be missing when sasl_server_new() failed. */
+    if (s_conn->sparams) {
+	_sasl_free_utils(&s_conn->sparams->utils);
 
-    if (s_conn->sparams->propctx) {
-	prop_dispose(&s_conn->sparams->propctx);
+	if (s_conn->sparams->propctx) {
+	    prop_dispose(&s_conn->sparams->propctx);
+	}
     }
 
     if (s_conn->appname) {
@@ -467,6 +482,15 @@ int sasl_server_add_plugin(const char *plugname,
     for (lupe=0;lupe < plugcount ;lupe++, pluglist++)
     {
 	mechanism_t *mech, *mp;
+
+	if (_sasl_is_removed_mech(pluglist->mech_name)) {
+	    _sasl_log(NULL, SASL_LOG_WARN,
+		      "%s: %s is no longer supported; not loading it",
+		      plugname, pluglist->mech_name);
+	    if (pluglist->mech_free)
+		pluglist->mech_free(pluglist->glob_context, mechlist->utils);
+	    continue;
+	}
 
 	mech = sasl_ALLOC(sizeof(mechanism_t));
 	if (! mech) return SASL_NOMEM;
@@ -635,7 +659,7 @@ static int load_config(const sasl_callback_t *verifyfile_cb)
 
     /* getconfpath_cb->proc MUST be a sasl_getconfpath_t; if only C had a type
        system */
-    result = ((sasl_getconfpath_t *)(getconfpath_cb->proc))(getconfpath_cb->context,
+    result = SASL_CB_FUNC(sasl_getconfpath_t, getconfpath_cb->proc)(getconfpath_cb->context,
 							    (char **) &path_to_config);
     if (result != SASL_OK) goto done;
     if (path_to_config == NULL) path_to_config = "";
@@ -673,7 +697,7 @@ static int load_config(const sasl_callback_t *verifyfile_cb)
 	        HIER_DELIMITER, global_callbacks.appname);
 
         /* Ask the application if it's safe to use this file */
-        result = ((sasl_verifyfile_t *)(verifyfile_cb->proc))(verifyfile_cb->context,
+        result = SASL_CB_FUNC(sasl_verifyfile_t, verifyfile_cb->proc)(verifyfile_cb->context,
 					        config_filename, SASL_VRFY_CONF);
 
         /* returns SASL_CONTINUE if the config file doesn't exist */
@@ -735,7 +759,7 @@ static char *grab_field(char *line, char **eofield)
 }
 
 struct secflag_map_s {
-    char *name;
+    const char *name;
     int value;
 };
 
@@ -754,7 +778,7 @@ static int parse_mechlist_file(const char *mechlistfile)
 {
     FILE *f;
     char buf[1024];
-    char *t, *ptr;
+    char *t, *ptr, *mech_name;
     int r = 0;
 
     f = fopen(mechlistfile, "r");
@@ -762,9 +786,31 @@ static int parse_mechlist_file(const char *mechlistfile)
 
     r = SASL_OK;
     while (fgets(buf, sizeof(buf), f) != NULL) {
-	mechanism_t *n = sasl_ALLOC(sizeof(mechanism_t));
+	mechanism_t *n;
 	sasl_server_plug_t *nplug;
+	size_t len = strlen(buf);
 
+	/* A line longer than buf is skipped whole: read in parts, it would
+	   give one entry without its last fields and one made of them.
+	   A line of exactly sizeof(buf) - 1 characters still fits. */
+	if (len == sizeof(buf) - 1 && buf[len - 1] != '\n') {
+	    int c = fgetc(f);
+
+	    if (c != '\n' && c != EOF) {
+		_sasl_log(NULL, SASL_LOG_ERR,
+			  "%s: line longer than %u characters, skipped",
+			  mechlistfile, (unsigned) (sizeof(buf) - 1));
+		while (c != '\n' && c != EOF) c = fgetc(f);
+		continue;
+	    }
+	}
+
+	/* skip a blank line */
+	ptr = buf;
+	while (isspace((int) (unsigned char) *ptr)) ptr++;
+	if (*ptr == '\0') continue;
+
+	n = sasl_ALLOC(sizeof(mechanism_t));
 	if (n == NULL) { r = SASL_NOMEM; break; }
 	n->m.version = SASL_SERVER_PLUG_VERSION;
 	n->m.condition = SASL_CONTINUE;
@@ -780,7 +826,25 @@ static int parse_mechlist_file(const char *mechlistfile)
 	n->m.f = grab_field(buf, &ptr);
 
 	/* grab mech_name */
-	nplug->mech_name = grab_field(ptr, &ptr);
+	mech_name = grab_field(ptr, &ptr);
+	if (n->m.f == NULL || mech_name == NULL) {
+	    if (n->m.f) sasl_FREE(n->m.f);
+	    if (mech_name) sasl_FREE(mech_name);
+	    sasl_FREE(nplug);
+	    sasl_FREE(n);
+	    r = SASL_NOMEM;
+	    break;
+	}
+	if (mech_name[0] == '\0') {
+	    _sasl_log(NULL, SASL_LOG_ERR,
+		      "%s: no mechanism name, line skipped", n->m.f);
+	    sasl_FREE(n->m.f);
+	    sasl_FREE(mech_name);
+	    sasl_FREE(nplug);
+	    sasl_FREE(n);
+	    continue;
+	}
+	nplug->mech_name = mech_name;
 
 	/* grab max_ssf */
 	nplug->max_ssf = strtol(ptr, &ptr, 10);
@@ -788,6 +852,10 @@ static int parse_mechlist_file(const char *mechlistfile)
 	/* grab security flags */
 	while (*ptr != '\n') {
 	    struct secflag_map_s *map;
+
+	    /* the line may end in white space, or without a newline */
+	    while (*ptr != '\n' && isspace((int) (unsigned char) *ptr)) ptr++;
+	    if (*ptr == '\n' || *ptr == '\0') break;
 
 	    /* read security flag */
 	    t = grab_field(ptr, &ptr);
@@ -832,6 +900,26 @@ static int parse_mechlist_file(const char *mechlistfile)
  *  SASL_BADVERS   -- Mechanism version mismatch
  */
 
+static int server_add_plugin_ep(const char *plugname, void *entry_point)
+{
+    return sasl_server_add_plugin(plugname,
+				  (sasl_server_plug_init_t *)entry_point);
+}
+
+static int server_auxprop_add_plugin_ep(const char *plugname,
+					void *entry_point)
+{
+    return sasl_auxprop_add_plugin(plugname,
+				   (sasl_auxprop_init_t *)entry_point);
+}
+
+static int server_canonuser_add_plugin_ep(const char *plugname,
+					  void *entry_point)
+{
+    return sasl_canonuser_add_plugin(plugname,
+				     (sasl_canonuser_init_t *)entry_point);
+}
+
 /* Called with the init lock held, when the server side isn't active. */
 static int server_init(const sasl_callback_t *callbacks,
 		       const char *appname)
@@ -839,15 +927,15 @@ static int server_init(const sasl_callback_t *callbacks,
     int ret;
     const sasl_callback_t *vf;
     const char *pluginfile = NULL;
-#ifdef PIC
+#ifndef SASL_STATIC_PLUGINS
     sasl_getopt_t *getopt;
     void *context;
 #endif
 
     const add_plugin_list_t ep_list[] = {
-	{ "sasl_server_plug_init", (add_plugin_t *)sasl_server_add_plugin },
-	{ "sasl_auxprop_plug_init", (add_plugin_t *)sasl_auxprop_add_plugin },
-	{ "sasl_canonuser_init", (add_plugin_t *)sasl_canonuser_add_plugin },
+	{ "sasl_server_plug_init", server_add_plugin_ep },
+	{ "sasl_auxprop_plug_init", server_auxprop_add_plugin_ep },
+	{ "sasl_canonuser_init", server_canonuser_add_plugin_ep },
 	{ NULL, NULL }
     };
 
@@ -896,7 +984,7 @@ static int server_init(const sasl_callback_t *callbacks,
     /* load internal plugins */
     sasl_server_add_plugin("EXTERNAL", &external_server_plug_init);
 
-#ifdef PIC
+#ifndef SASL_STATIC_PLUGINS
     /* delayed loading of plugins? (DSO only, as it doesn't
      * make much [any] sense to delay in the static library case) */
     if (_sasl_getcallback(NULL, SASL_CB_GETOPT, (sasl_callback_ft *)&getopt, &context) 
@@ -912,7 +1000,7 @@ static int server_init(const sasl_callback_t *callbacks,
 	   we'll load on demand. */
 
 	/* Ask the application if it's safe to use this file */
-	ret = ((sasl_verifyfile_t *)(vf->proc))(vf->context,
+	ret = SASL_CB_FUNC(sasl_verifyfile_t, vf->proc)(vf->context,
 						pluginfile,
 						SASL_VRFY_CONF);
 	if (ret != SASL_OK) {
@@ -1076,8 +1164,10 @@ int sasl_server_new(const char *service,
 
   /* make sparams */
   serverconn->sparams=sasl_ALLOC(sizeof(sasl_server_params_t));
-  if (serverconn->sparams==NULL)
-      MEMERROR(*pconn);
+  if (serverconn->sparams==NULL) {
+      result = SASL_NOMEM;
+      goto done_error;
+  }
 
   memset(serverconn->sparams, 0, sizeof(sasl_server_params_t));
 
@@ -1096,7 +1186,9 @@ int sasl_server_new(const char *service,
       result = SASL_NOMEM;
       goto done_error;
   }
-  
+  /* Here, so server_dispose() frees it on error. */
+  serverconn->sparams->utils = utils;
+
   utils->checkpass = &_sasl_checkpass;
 
   /* Setup the propctx -> We'll assume the default size */
@@ -1130,6 +1222,8 @@ int sasl_server_new(const char *service,
 
   if (user_realm) {
       result = _sasl_strdup(user_realm, &serverconn->user_realm, NULL);
+      if (result != SASL_OK)
+	  goto done_error;
       serverconn->sparams->urlen = (unsigned) strlen(user_realm);
       serverconn->sparams->user_realm = serverconn->user_realm;
   } else {
@@ -1146,8 +1240,6 @@ int sasl_server_new(const char *service,
     getopt(context, NULL, "mech_list", &mlist, NULL);
   }
   serverconn->sparams->log_level = log_level ? atoi(log_level) : SASL_LOG_ERR;
-
-  serverconn->sparams->utils = utils;
 
   if (auto_trans &&
       (*auto_trans == '1' || *auto_trans == 'y' || *auto_trans == 't' ||
@@ -1177,7 +1269,10 @@ int sasl_server_new(const char *service,
 	  }
 	  if (mptr) {
 	      mechanism_t *new = sasl_ALLOC(sizeof(mechanism_t));
-	      if (!new) return SASL_NOMEM;
+	      if (!new) {
+		  result = SASL_NOMEM;
+		  goto done_error;
+	      }
 
 	      memcpy(&new->m, &mptr->m, sizeof(server_sasl_mechanism_t));
 	      new->next = NULL;
@@ -1211,7 +1306,9 @@ int sasl_server_new(const char *service,
   if(result == SASL_OK) return SASL_OK;
 
  done_error:
-  _sasl_conn_dispose(*pconn);
+  /* server_dispose(), not just _sasl_conn_dispose(): sparams, utils,
+   * propctx, appname, user_realm and mech_list are ours. */
+  server_dispose(*pconn);
   sasl_FREE(*pconn);
   *pconn = NULL;
   return result;
@@ -2048,6 +2145,40 @@ static int _sasl_checkpass(sasl_conn_t *conn,
  *  SASL_NOVERIFY -- user found, but no verifier
  *  SASL_NOUSER   -- user not found
  */
+/* Would this connection's security properties allow a plaintext password,
+ * as they would for a mechanism like PLAIN?  An external security layer
+ * that meets min_ssf makes a plaintext password acceptable. */
+static int plaintext_permitted(sasl_conn_t *conn)
+{
+    unsigned myflags;
+
+    if (conn->props.min_ssf > conn->external.ssf) {
+	sasl_seterror(conn, SASL_NOLOG,
+		      "plaintext passwords provide no security layer");
+	return SASL_TOOWEAK;
+    }
+
+    myflags = conn->props.security_flags & ~SASL_SEC_NONSTD_CBIND;
+    if (conn->external.ssf > 1) {
+	myflags &= ~SASL_SEC_NOPLAINTEXT;
+    }
+    if (myflags & SASL_SEC_NOPLAINTEXT) {
+	sasl_seterror(conn, SASL_NOLOG,
+		      "plaintext passwords need an encrypted connection");
+	return SASL_ENCRYPT;
+    }
+
+    /* the flags a plaintext password mechanism such as PLAIN offers */
+    myflags &= ~(SASL_SEC_NOANONYMOUS | SASL_SEC_PASS_CREDENTIALS);
+    if (myflags) {
+	sasl_seterror(conn, SASL_NOLOG,
+		      "security flags do not allow plaintext passwords");
+	return SASL_NOMECH;
+    }
+
+    return SASL_OK;
+}
+
 int sasl_checkpass(sasl_conn_t *conn,
 		   const char *user,
 		   unsigned userlen,
@@ -2058,9 +2189,12 @@ int sasl_checkpass(sasl_conn_t *conn,
     
     if (server_active()==0) return SASL_NOTINIT;
     
-    /* check if it's just a query if we are enabled */
-    if (!user)
-	return SASL_OK;
+    /* with no user, ask whether plaintext passwords are allowed */
+    if (!user) {
+	if (!conn) return SASL_OK;
+	if (conn->type != SASL_CONN_SERVER) PARAMERROR(conn);
+	RETURN_VAL(conn, plaintext_permitted(conn));
+    }
 
     if (!conn) return SASL_BADPARAM;
     
@@ -2191,7 +2325,8 @@ int sasl_checkapop(sasl_conn_t *conn,
 {
 #ifdef DO_SASL_CHECKAPOP
     sasl_server_conn_t *s_conn = (sasl_server_conn_t *) conn;
-    char *user, *user_end;
+    char *user;
+    const char *user_end;
     const char *password_request[] = { SASL_AUX_PASSWORD, NULL };
     size_t user_len;
     int result;

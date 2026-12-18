@@ -8,9 +8,84 @@ on:
 permissions:
   contents: read
 
+# Builds treat warnings as errors (--enable-werror).  configure already adds
+# -Wall -W for GCC and Clang; these flags are on top of that.
+env:
+  WARNING_CFLAGS: -g -O2 -Wextra -Wwrite-strings -Wformat=2
+  # Sphinx warnings fail the docs build here, as compiler warnings do.  The
+  # Makefile's default leaves -W out, so a newer Sphinx can't break a build
+  # from a release tarball.
+  SPHINX_OPTS: -d docsrc/.doctrees -n -q -W --keep-going
+
 jobs:
+  # Which kind of change this is.  A pull request that only changes the
+  # documentation skips the jobs that compile and test the code, and runs
+  # the docs job instead.  Pushes to master always run everything.  Keep
+  # this list in step with paths-ignore in macos.yml and windows.yml.
+  changes:
+    name: changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+
+      - name: Classify
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          code=true
+          if test "$EVENT" = pull_request; then
+            # HEAD is the merge of the pull request into its base; HEAD^1
+            # is the base.
+            code=false
+            for f in $(git diff --name-only HEAD^1 HEAD); do
+              case $f in
+                docsrc/*|doc/*|*.md|README|README.*|AUTHORS|ChangeLog|INSTALL.TXT) ;;
+                *) echo "code: $f"; code=true; break ;;
+              esac
+            done
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code=$code"
+
+  # make dist runs Sphinx on docsrc for the man pages and the HTML, so a
+  # documentation change can still break it.  distcheck covers this when
+  # the code changes too.
+  docs:
+    name: docs (make dist)
+    needs: changes
+    if: needs.changes.outputs.code != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake libtool pkg-config make gcc libssl-dev \
+            python3-sphinx python3-sphinx-rtd-theme \
+            libpod-pom-view-restructured-perl
+
+      - name: Configure
+        run: |
+          NOCONFIGURE=1 ./autogen.sh
+          ./configure
+
+      - name: make dist
+        run: make dist SPHINX_OPTS="$SPHINX_OPTS"
+
   check:
-    name: make check (${{ matrix.name }})
+    name: ${{ matrix.title }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -18,28 +93,24 @@ jobs:
       matrix:
         include:
           # No sasldb backend or Kerberos tools: runtests.py groups that
-          # need them must be skipped, not crash.
+          # need them must be skipped, not crash.  No ICU: SCRAM's
+          # "saslprep" option defaults to "raw".  saslauthd is built with
+          # LDAP, and tested against a private slapd after make check.
           - name: minimal
-            packages: ""
-            configure: ""
+            title: make check (minimal) + saslauthd vs slapd
+            packages: libldap-dev slapd ldap-utils
+            configure: --without-icu --with-dblib=none --with-ldap
             checkargs: ""
-          # Everything installed: every test group must run (--no-skip),
-          # and the GSSAPI/GS2 conformance tests run against their own KDC.
-          - name: full
-            packages: >-
-              liblmdb-dev libkrb5-dev krb5-kdc krb5-admin-server
-              libsocket-wrapper libnss-wrapper python3-gssapi
-              python3-openssl python3-cryptography python3-scramp
-            configure: --with-dblib=lmdb
-            checkargs: --no-skip
+            ldap: true
           # AddressSanitizer and UndefinedBehaviorSanitizer: any report
           # fails the conformance test that triggered it.
           - name: sanitizers
+            title: make check (sanitizers)
             packages: >-
               liblmdb-dev libkrb5-dev krb5-kdc krb5-admin-server
               python3-gssapi python3-openssl python3-cryptography
-              python3-scramp
-            configure: --with-dblib=lmdb --enable-sanitizers
+              python3-scramp libicu-dev
+            configure: --with-dblib=lmdb --enable-sanitizers --with-icu --enable-auth-sasldb
             checkargs: ""
 
     steps:
@@ -48,20 +119,30 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          # Install slapd unconfigured: tests/saslauthd-ldap sets up its own.
+          echo 'slapd slapd/no_configuration boolean true' |
+            sudo debconf-set-selections
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
             autoconf automake libtool pkg-config make gcc \
             libssl-dev python3 ${{ matrix.packages }}
 
       - name: Configure
         run: |
           NOCONFIGURE=1 ./autogen.sh
-          ./configure ${{ matrix.configure }}
+          ./configure --enable-werror CFLAGS="$WARNING_CFLAGS" \
+            ${{ matrix.configure }}
 
       - name: Build
         run: make -j"$(nproc)"
 
       - name: Test
         run: make check CHECKARGS="${{ matrix.checkargs }}"
+
+      # Uses the saslauthd built above.
+      - name: Test saslauthd against slapd
+        if: matrix.ldap
+        run: tests/saslauthd-ldap/run.sh
 
       - name: Upload test logs
         if: failure()
@@ -74,9 +155,13 @@ jobs:
           if-no-files-found: ignore
 
   # Build and test from the release tarball, as a user would: catches
-  # files missing from EXTRA_DIST and VPATH-build problems.
+  # files missing from EXTRA_DIST and VPATH-build problems.  Everything is
+  # installed, so every test group must run (--no-skip), and the GSSAPI/GS2
+  # conformance tests run against their own KDC.
   distcheck:
-    name: make distcheck
+    name: make distcheck + make check (full)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -91,29 +176,51 @@ jobs:
             libssl-dev python3 liblmdb-dev libkrb5-dev krb5-kdc \
             krb5-admin-server libsocket-wrapper libnss-wrapper \
             python3-gssapi python3-openssl python3-cryptography \
-            python3-scramp \
+            python3-scramp libicu-dev default-libmysqlclient-dev \
             python3-sphinx python3-sphinx-rtd-theme \
             libpod-pom-view-restructured-perl
 
       - name: Configure
         run: |
           NOCONFIGURE=1 ./autogen.sh
-          ./configure --with-dblib=lmdb
+          ./configure --with-dblib=lmdb --enable-auth-sasldb
 
       # make dist builds the HTML documentation, hence Sphinx and Pod::POM.
       - name: Distcheck
-        run: >
-          make distcheck
-          DISTCHECK_CONFIGURE_FLAGS=--with-dblib=lmdb
-          CHECKARGS=--no-skip
+        run: |
+          make distcheck CHECKARGS=--no-skip SPHINX_OPTS="$SPHINX_OPTS" \
+            DISTCHECK_CONFIGURE_FLAGS="--with-dblib=lmdb --with-icu --enable-auth-sasldb --enable-sql --with-mysql --without-pgsql --without-sqlite --without-sqlite3 --enable-werror CFLAGS='$WARNING_CFLAGS'"
+
+      # distcheck builds and tests in cyrus-sasl-*/_build/sub, and leaves it
+      # behind when it fails.
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-distcheck
+          path: |
+            cyrus-sasl-*/_build/sub/config.log
+            cyrus-sasl-*/_build/sub/tests/.tests/
+          if-no-files-found: ignore
 
   # A static-only build, as distributions that ship static libraries do:
   # the installed libsasl2.a must carry the plugins, and pkg-config --static
   # must name everything needed to link it.
   static:
-    name: static libsasl2.a
+    name: static libsasl2.a${{ matrix.pic && ' (--with-pic)' || '' }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # --with-pic: the library and its built-in plugins must be
+        # position-independent, so that they link into a PIE (#895).
+        # Ubuntu's gcc makes PIE code by default, which would hide a
+        # missing -fPIC, so that build turns it off (and links its own
+        # programs non-PIE to match).
+        pic: [false, true]
 
     steps:
       - uses: actions/checkout@v4
@@ -129,6 +236,9 @@ jobs:
         run: |
           NOCONFIGURE=1 ./autogen.sh
           ./configure --disable-shared --enable-static --with-dblib=lmdb \
+            --enable-werror \
+            ${{ matrix.pic && '--with-pic LDFLAGS=-no-pie' || '' }} \
+            CFLAGS="$WARNING_CFLAGS${{ matrix.pic && ' -fno-pie' || '' }}" \
             --prefix="$PWD/inst"
 
       - name: Build and install
@@ -153,7 +263,7 @@ jobs:
               return 0;
           }
           EOF
-          cc $(pkg-config --cflags libsasl2) -o t_static t_static.c \
+          cc ${{ matrix.pic && '-fPIE -pie' || '' }} $(pkg-config --cflags libsasl2) -o t_static t_static.c \
              $(pkg-config --static --libs libsasl2)
           if ldd ./t_static | grep -q libsasl2; then
             echo "t_static is linked against a shared libsasl2"; exit 1
@@ -163,3 +273,88 @@ jobs:
           for m in ANONYMOUS PLAIN SCRAM-SHA-256 GSSAPI; do
             case "$mechs" in *" $m "*) ;; *) echo "missing $m"; exit 1 ;; esac
           done
+
+  # FreeBSD, in a VM: Clang with FreeBSD's libc, and BSD make rather
+  # than GNU make.  OpenSSL and Kerberos (MIT, since 15.0) are from base.
+  # sasldb uses GDBM here (Linux uses LMDB, macOS NDBM), so every backend
+  # is built with -Werror somewhere and GDBM also gets make check.
+  freebsd:
+    name: FreeBSD
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          usesh: true
+          copyback: false
+          prepare: |
+            pkg install -y autoconf automake libtool pkgconf gdbm icu python3
+          run: |
+            set -e
+            # The VM's files aren't copied back, so show the logs here.
+            show_logs() {
+              tail -n 100 config.log 2>/dev/null || true
+              find tests/.tests -type f -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; \
+                2>/dev/null || true
+            }
+            trap 'show_logs' EXIT
+            NOCONFIGURE=1 ./autogen.sh
+            # The VM doesn't get the workflow's env: WARNING_CFLAGS, spelled out.
+            ./configure --with-dblib=gdbm --with-icu --enable-auth-sasldb --enable-werror \
+              CFLAGS="-g -O2 -Wextra -Wwrite-strings -Wformat=2" \
+              CPPFLAGS=-I/usr/local/include LDFLAGS=-L/usr/local/lib
+            # configure falls back to no sasldb if it can't find the backend.
+            grep -q '^#define SASL_GDBM' config.h ||
+              { echo "configure did not select GDBM"; exit 1; }
+            make -j"$(sysctl -n hw.ncpu)"
+            make check
+            trap - EXIT
+
+  # Solaris, in a VM: the only build of saslauthd's doors IPC
+  # (--with-ipctype=doors), with Solaris libc and GCC.  After make
+  # check, tests/saslauthd-doors runs saslauthd over a door end to end.
+  solaris:
+    name: Solaris
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test in a Solaris VM
+        uses: vmactions/solaris-vm@v1
+        with:
+          release: "11.4-gcc"
+          copyback: false
+          prepare: |
+            # Exit status 4 means everything was already installed.
+            pkg install --accept developer/build/autoconf \
+              developer/build/automake developer/build/libtool \
+              developer/build/gnu-make developer/build/pkg-config ||
+              [ $? -eq 4 ]
+          run: |
+            set -e
+            show_logs() {
+              tail -n 100 config.log 2>/dev/null || true
+              find tests/.tests -type f -exec sh -c 'echo "== $1"; cat "$1"' _ {} \; \
+                2>/dev/null || true
+            }
+            trap 'show_logs' EXIT
+            NOCONFIGURE=1 ./autogen.sh
+            ./configure --with-ipctype=doors --with-dblib=ndbm \
+              CFLAGS="-g -O2 -Wextra -Wwrite-strings -Wformat=2"
+            grep -q '^#define USE_DOORS' config.h ||
+              { echo "configure did not select doors"; exit 1; }
+            gmake -j"$(psrinfo | wc -l)"
+            gmake check
+            trap - EXIT
+            tests/saslauthd-doors/run.sh

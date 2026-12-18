@@ -47,6 +47,15 @@
 #define SASLINT_H
 
 #include <config.h>
+#include <stdarg.h>
+
+/* SASL_STATIC_PLUGINS: this object goes into a library with the plugins
+ * built in.  Libtool defines PIC for the shared library's objects, but
+ * also for the static library's when configured --with-pic; without a
+ * shared library, the static one always has the plugins. */
+#if !defined(PIC) || !defined(DO_DLOPEN)
+#define SASL_STATIC_PLUGINS 1
+#endif
 #include "sasl.h"
 #include "saslplug.h"
 #include "saslutil.h"
@@ -105,7 +114,7 @@
 # endif /* WIN32 */
 #endif
 
-/* : Define directory delimiter in SASL_PATH/SASL_CONF_PATH variables */
+/* : Define directory delimiter in SASL_PLUGINDIR/SASL_CONFDIR variables */
 #ifdef WIN32
 #define PATHS_DELIMITER	';'
 #else
@@ -294,7 +303,7 @@ typedef int sasl_plaintext_verifier(sasl_conn_t *conn,
 				    const char *user_realm);
 
 struct sasl_verify_password_s {
-    char *name;
+    const char *name;
     sasl_plaintext_verifier *verify;
 };
 
@@ -325,6 +334,8 @@ extern int _sasl_is_equal_mech(const char *req_mech,
                                const char *plug_mech,
                                size_t req_mech_len,
                                int *plus);
+
+extern int _sasl_is_removed_mech(const char *mech_name);
 
 /*
  * checkpw.c
@@ -443,6 +454,8 @@ extern int _sasl_strdup(const char *in, char **out, size_t *outlen);
 
 /* Basically a conditional call to realloc(), if we need more */
 int _buf_alloc(char **rwbuf, size_t *curlen, size_t newlen);
+int _sasl_vformat(char **out, size_t *alloclen, size_t *outlen,
+		  const char *fmt, va_list ap, int (*errmap)(int));
 
 /* convert an iovec to a single buffer */
 int _iovec_to_buf(const struct iovec *vec,

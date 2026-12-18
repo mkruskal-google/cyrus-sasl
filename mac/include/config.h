@@ -85,7 +85,6 @@ int strcpy_truncate(char *dest,char *src,int len);
 #define gethostname xxx_sasl_gethostname
 int gethostname(char *dest,int destlen);
 
-#define SASL_PATH_ENV_VAR "foo"
 #define PLUGINDIR "make_me_a_function_to_get_that_info"
 
 typedef unsigned char u_char;
@@ -109,8 +108,6 @@ struct in_addr {
 #ifndef HAVE_SOCKLEN_T
 typedef unsigned int socklen_t;
 #endif /* HAVE_SOCKLEN_T */
-
-#include "gai.h"
 
 #ifndef NULL
 #define NULL (0L)
@@ -261,13 +258,5 @@ struct iovec {
     char *iov_base; 
     long iov_len;
 };      
-
-#ifndef HAVE_GETADDRINFO
-#define        getaddrinfo     sasl_getaddrinfo
-#define        freeaddrinfo    sasl_freeaddrinfo
-#define        getnameinfo     sasl_getnameinfo
-#define        gai_strerror    sasl_gai_strerror
-#include "gai.h"
-#endif
 
 #endif /* CONFIG_H */

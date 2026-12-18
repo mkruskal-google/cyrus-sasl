@@ -95,7 +95,11 @@
 
 #include <ctype.h>
 
-#include <openssl/evp.h>
+#include <limits.h>
+#ifndef _WIN32
+#include <sys/uio.h>
+#endif
+#include "sasl_crypto.h"
 
 #ifdef HAVE_PWD_H
 #include <pwd.h>
@@ -118,46 +122,73 @@
  *
  * where <secret> = MD5(<salt>, "sasldb", <pass>)
  */
-static int _sasl_make_plain_secret(const char *salt, 
-				   const char *passwd, size_t passlen,
-				   sasl_secret_t **secret)
+#define PLAIN_SECRET_LEN (16 + 1 + 16)
+
+static int _sasl_make_plain_secret(const sasl_utils_t *utils,
+                                   const char *salt,
+                                   const char *passwd, size_t passlen,
+                                   sasl_secret_t **secret)
 {
-    EVP_MD_CTX *ctx;
-    unsigned sec_len = 16 + 1 + 16; /* salt + "\0" + hash */
-    unsigned char hash[EVP_MAX_MD_SIZE];
-    unsigned hash_len = 0;
-    int ok;
+    sasl_crypto_context_t crypto;
+    struct iovec input[3];
+    unsigned sec_len = PLAIN_SECRET_LEN; /* salt + "\0" + hash */
+    int result;
 
     *secret = NULL;
-
-    ctx = EVP_MD_CTX_new();
-    if (ctx == NULL) {
-	return SASL_NOMEM;
-    }
-
-    ok = EVP_DigestInit_ex(ctx, EVP_md5(), NULL)
-	&& EVP_DigestUpdate(ctx, (const unsigned char *) salt, 16)
-	&& EVP_DigestUpdate(ctx, (const unsigned char *) "sasldb", 6)
-	&& EVP_DigestUpdate(ctx, (const unsigned char *) passwd, (unsigned int) passlen)
-	&& EVP_DigestFinal_ex(ctx, hash, &hash_len)
-	&& hash_len == 16;
-    EVP_MD_CTX_free(ctx);
-    if (!ok) {
-	return SASL_FAIL;
-    }
-
-    *secret = (sasl_secret_t *) sasl_ALLOC(sizeof(sasl_secret_t) +
-					   sec_len * sizeof(char));
-    if (*secret == NULL) {
-	return SASL_NOMEM;
-    }
-
+    if (passlen > LONG_MAX) return SASL_BADPARAM;
+    result = _sasl_crypto_init(utils, "MD5", &crypto);
+    if (result != SASL_OK) return result;
+    *secret = sasl_ALLOC(sizeof(sasl_secret_t) + sec_len);
+    if (*secret == NULL) return SASL_NOMEM;
+    input[0].iov_base = (char *)salt;
+    input[0].iov_len = 16;
+    input[1].iov_base = (char *)"sasldb";
+    input[1].iov_len = 6;
+    input[2].iov_base = (char *)passwd;
+    input[2].iov_len = (long)passlen;
     memcpy((*secret)->data, salt, 16);
     (*secret)->data[16] = '\0';
-    memcpy((*secret)->data + 17, hash, 16);
+    result = _sasl_crypto_hash(&crypto, input, 3, (*secret)->data + 17);
+    if (result != SASL_OK) {
+        utils->erasebuffer((char *)(*secret), sizeof(sasl_secret_t) + sec_len);
+        sasl_FREE(*secret);
+        *secret = NULL;
+        return result;
+    }
     (*secret)->len = sec_len;
-
     return SASL_OK;
+}
+
+/* Compare len bytes of a and b in time that depends only on len. */
+static int secret_equal(const void *a, const void *b, size_t len)
+{
+    const volatile unsigned char *x = a;
+    const volatile unsigned char *y = b;
+    unsigned char diff = 0;
+    size_t i;
+
+    for (i = 0; i < len; i++) {
+	diff |= x[i] ^ y[i];
+    }
+
+    return diff == 0;
+}
+
+/* Compare two NUL-terminated passwords.  The time taken depends on
+ * the lengths, but not on the contents. */
+static int password_equal(const char *stored, const char *passwd)
+{
+    size_t slen = strlen(stored);
+    size_t plen = strlen(passwd);
+
+    if (slen != plen) {
+	/* Lengths differ: compare passwd with itself so a wrong length
+	 * takes as long as a wrong password.  stored isn't compared. */
+	secret_equal(passwd, passwd, plen);
+	return 0;
+    }
+
+    return secret_equal(stored, passwd, plen);
 }
 
 /* verify user password using auxprop plugins
@@ -194,19 +225,24 @@ static int auxprop_verify_password(sasl_conn_t *conn,
 				      0,
 				      SASL_CU_AUTHID | SASL_CU_AUTHZID,
 				      &(conn->oparams));
-    if(result != SASL_OK) return result;
+    if(result != SASL_OK) {
+	ret = result;
+	goto done;
+    }
     
     result = prop_getnames(sconn->sparams->propctx, password_request,
 			   auxprop_values);
     if (result < 0) {
-	return result;
+	ret = result;
+	goto done;
     }
 
     /* Verify that the returned <name>s are correct.
        But we defer checking for NULL values till after we verify
        that a passwd is specified. */
     if (!auxprop_values[0].name && !auxprop_values[1].name) {
-	return SASL_NOUSER;
+	ret = SASL_NOUSER;
+	goto done;
     }
         
     /* It is possible for us to get useful information out of just
@@ -218,7 +254,8 @@ static int auxprop_verify_password(sasl_conn_t *conn,
 
     if ((!auxprop_values[0].values || !auxprop_values[0].values[0])
 	&& (!auxprop_values[1].values || !auxprop_values[1].values[0])) {
-	return SASL_NOUSER;
+	ret = SASL_NOUSER;
+	goto done;
     }
         
     /* At the point this has been called, the username has been canonified
@@ -226,23 +263,31 @@ static int auxprop_verify_password(sasl_conn_t *conn,
     if(auxprop_values[0].name
        && auxprop_values[0].values
        && auxprop_values[0].values[0]
-       && !strcmp(auxprop_values[0].values[0], passwd)) {
+       && password_equal(auxprop_values[0].values[0], passwd)) {
 	/* We have a plaintext version and it matched! */
-	return SASL_OK;
+	ret = SASL_OK;
     } else if(auxprop_values[1].name
 	      && auxprop_values[1].values
 	      && auxprop_values[1].values[0]) {
 	const char *db_secret = auxprop_values[1].values[0];
 	sasl_secret_t *construct;
-	
-	ret = _sasl_make_plain_secret(db_secret, passwd,
+
+	/* Both the salt and the compare read PLAIN_SECRET_LEN bytes of
+	 * the stored secret, so make sure it's exactly that long. */
+	if (auxprop_values[1].nvalues != 1
+	    || auxprop_values[1].valsize != PLAIN_SECRET_LEN) {
+	    ret = SASL_BADAUTH;
+	    goto done;
+	}
+
+	ret = _sasl_make_plain_secret(sconn->sparams->utils, db_secret, passwd,
 				      strlen(passwd),
 				      &construct);
 	if (ret != SASL_OK) {
 	    goto done;
 	}
 
-	if (!memcmp(db_secret, construct->data, construct->len)) {
+	if (secret_equal(db_secret, construct->data, construct->len)) {
 	    /* password verified! */
 	    ret = SASL_OK;
 	} else {
@@ -250,19 +295,19 @@ static int auxprop_verify_password(sasl_conn_t *conn,
 	    ret = SASL_BADAUTH;
 	}
 
+	sconn->sparams->utils->erasebuffer((char *)construct,
+                                         sizeof(*construct) + construct->len);
 	sasl_FREE(construct);
     } else {
 	/* passwords do not match */
 	ret = SASL_BADAUTH;
     }
 
-    /* erase the plaintext password */
+ done:
+    /* Erase the plaintext password on every exit, whatever the result. */
     sconn->sparams->utils->prop_erase(sconn->sparams->propctx,
 				      password_request[0]);
 
- done:
-    /* We're not going to erase the property here because other people
-     * may want it */
     return ret;
 }
 
@@ -379,7 +424,9 @@ int _sasl_auxprop_verify_apop(sasl_conn_t *conn,
     const char *password_request[] = { SASL_AUX_PASSWORD, NULL };
     struct propval auxprop_values[2];
     sasl_server_conn_t *sconn = (sasl_server_conn_t *)conn;
-    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    sasl_crypto_context_t crypto;
+    struct iovec input[2];
+    size_t challenge_len, password_len;
     int i;
 
     if (!conn || !userstr || !challenge || !response)
@@ -402,15 +449,27 @@ int _sasl_auxprop_verify_apop(sasl_conn_t *conn,
 	goto done;
     }
     
-    EVP_DigestInit(ctx, EVP_md5());
-    EVP_DigestUpdate(ctx, (const unsigned char *) challenge, strlen(challenge));
-    EVP_DigestUpdate(ctx, (const unsigned char *) auxprop_values[0].values[0],
-		    strlen(auxprop_values[0].values[0]));
-    EVP_DigestFinal(ctx, digest, NULL);
+    ret = _sasl_crypto_init(sconn->sparams->utils, "MD5", &crypto);
+    if (ret != SASL_OK) goto erase_password;
 
+    challenge_len = strlen(challenge);
+    password_len = strlen(auxprop_values[0].values[0]);
+    if (challenge_len > LONG_MAX || password_len > LONG_MAX) {
+        ret = SASL_BADPARAM;
+        goto erase_password;
+    }
+    input[0].iov_base = (char *)challenge;
+    input[0].iov_len = (long)challenge_len;
+    input[1].iov_base = (char *)auxprop_values[0].values[0];
+    input[1].iov_len = (long)password_len;
+    ret = _sasl_crypto_hash(&crypto, input, 2, digest);
+
+erase_password:
     /* erase the plaintext password */
     sconn->sparams->utils->prop_erase(sconn->sparams->propctx,
 				      password_request[0]);
+
+    if (ret != SASL_OK) goto done;
 
     /* convert digest from binary to ASCII hex */
     for (i = 0; i < 16; i++)
@@ -425,6 +484,8 @@ int _sasl_auxprop_verify_apop(sasl_conn_t *conn,
     }
 
  done:
+    sconn->sparams->utils->erasebuffer((char *)digest, sizeof(digest));
+    sconn->sparams->utils->erasebuffer(digeststr, sizeof(digeststr));
     if (ret == SASL_BADAUTH) sasl_seterror(conn, SASL_NOLOG,
 					   "login incorrect");
     if (userid) sasl_FREE(userid);
@@ -595,7 +656,7 @@ static int pwcheck_verify_password(sasl_conn_t *conn,
     }
 
     response[start] = '\0';
-    sasl_seterror(conn,0,response);
+    sasl_seterror(conn, 0, "%s", response);
     return SASL_BADAUTH;
 }
 
@@ -724,7 +785,7 @@ static int saslauthd_verify_password(sasl_conn_t *conn,
 	    goto fail;
 
 	userid = freeme;
-	rtmp = strrchr(userid,'@');
+	rtmp = strrchr(freeme,'@');
 	*rtmp = '\0';
 	user_realm = rtmp + 1;
     }
@@ -841,8 +902,8 @@ static int saslauthd_verify_password(sasl_conn_t *conn,
 
     memset((char *)&srvaddr, 0, sizeof(srvaddr));
     srvaddr.sun_family = AF_UNIX;
-    strncpy(srvaddr.sun_path, pwpath, sizeof(srvaddr.sun_path) - 1);
-    srvaddr.sun_path[strlen(pwpath)] = '\0';
+    /* pwpath is no bigger than sun_path and NUL-terminated; srvaddr is zeroed */
+    memcpy(srvaddr.sun_path, pwpath, strlen(pwpath));
 
     {
 	int r = connect(s, (struct sockaddr *) &srvaddr, sizeof(srvaddr));
@@ -898,8 +959,8 @@ static int saslauthd_verify_password(sasl_conn_t *conn,
     close(s);
 #endif /* USE_DOORS */
   
-    if(freeme) free(freeme);
-    if(freemetoo) free(freemetoo);
+    free(freeme);
+    free(freemetoo);
 
     if (!strncmp(response, "OK", 2)) {
 	return SASL_OK;
@@ -913,8 +974,8 @@ static int saslauthd_verify_password(sasl_conn_t *conn,
     sasl_seterror(conn, 0, "saslauthd request too large");
 
  fail:
-    if (freeme) free(freeme);
-    if (freemetoo) free(freemetoo);
+    free(freeme);
+    free(freemetoo);
     return SASL_FAIL;
 }
 

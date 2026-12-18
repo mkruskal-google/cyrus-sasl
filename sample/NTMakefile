@@ -7,19 +7,14 @@ sample_out=sample-client.pdb sample-server.pdb client.pdb server.pdb
 common_objs = common.obj
 server_objs = server.obj
 client_objs = client.obj
-compat_objs = getaddrinfo.obj getnameinfo.obj
 sample_client_objs = sample-client.obj
 sample_server_objs = sample-server.obj
 
-!IF $(TARGET_WIN_SYSTEM) < 51
-common_objs = $(common_objs) $(compat_objs)
-!ENDIF
-
-all_objs = $(common_objs) $(server_objs) $(client_objs) $(sample_client_objs) $(sample_server_objs)
-all_out = $(sample_apps) $(sample_out)
+all_objs = sample-client-cng.obj crypto-cng.obj $(common_objs) $(server_objs) $(client_objs) $(sample_client_objs) $(sample_server_objs)
+all_out = $(sample_apps) $(sample_out) sample-cng-client.exe sample-cng-client.lib sample-cng-client.exp
 
 DB_FLAGS = /I "$(DB_INCLUDE)"
-CPPFLAGS = /I "..\win32\include" /I "." /I "..\include" $(DB_FLAGS) $(COMMON_CPPFLAGS)
+CPPFLAGS = /I "..\common" /I "..\win32\include" /I "." /I "..\include" $(DB_FLAGS) $(COMMON_CPPFLAGS)
 CPPFLAGS = $(CPPFLAGS) /DNEED_GETOPT
 
 !IF $(TARGET_WIN_SYSTEM) >= 51
@@ -71,11 +66,17 @@ sample-client.exe: $(sample_client_objs)
 <<
 	IF EXIST $@.manifest mt -manifest $@.manifest -outputresource:$@;1
 
-getaddrinfo.c: ..\lib\getaddrinfo.c
-	copy ..\lib\getaddrinfo.c .
+# Explicit Windows 10+ crypto callback demonstration target.
+sample-client-cng.obj: sample-client.c ..\common\crypto-cng.h
+	$(CPP) $(CPP_PROJ) /DSAMPLE_CNG_CRYPTO /Fo$@ sample-client.c
 
-getnameinfo.c: ..\lib\getnameinfo.c
-	copy ..\lib\getnameinfo.c .
+crypto-cng.obj: ..\common\crypto-cng.c ..\common\crypto-cng.h ..\common\crypto-validate.h
+	$(CPP) $(CPP_PROJ) ..\common\crypto-cng.c
+
+sample-cng-client.exe: sample-client-cng.obj crypto-cng.obj
+	$(LINK32EXE) @<< $(LINK32EXE_FLAGS) bcrypt.lib /pdb:"sample-cng-client.pdb" /out:"sample-cng-client.exe" sample-client-cng.obj crypto-cng.obj
+<<
+	IF EXIST $@.manifest mt -manifest $@.manifest -outputresource:$@;1
 
 CLEAN :
 	-@erase $(all_objs)
@@ -84,7 +85,6 @@ CLEAN :
 	-@erase "*.pdb"
 	-@erase "*.manifest"
 	-@erase $(all_out)
-	-@erase getaddrinfo.c
 
 .c.obj::
    $(CPP) @<<

@@ -105,11 +105,12 @@ static int saslauthd_verify_password(const char *saslauthd_path,
     char *query_end = query;
     int s;
     struct sockaddr_un srvaddr;
-    int r;
-    unsigned short count;
     char pwpath[sizeof(srvaddr.sun_path)];
 #ifdef USE_DOORS
     door_arg_t arg;
+#else
+    int r;
+    unsigned short count;
 #endif
 
     if(!service) service = "imap";
@@ -292,16 +293,25 @@ main(int argc, char *argv[])
 	  break;
     }
 
-  if (!user || !password)
+  if (!user)
     flag_error = 1;
 
   if (flag_error) {
     (void)fprintf(stderr,
-		  "%s: usage: %s -u username -p password\n"
+		  "%s: usage: %s -u username [-p password]\n"
 		  "              [-r realm] [-s servicename] [-a clientaddr]\n"
 		  "              [-f socket path] [-R repeatnum]\n",
 		  argv[0], argv[0]);
     exit(1);
+  }
+
+  /* A password on the command line shows up in ps and shell history. */
+  if (!password) {
+    password = getpass("Password: ");
+    if (!password) {
+      perror("getpass");
+      exit(1);
+    }
   }
 
   if (!repeat) repeat = 1;

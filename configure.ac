@@ -68,12 +68,12 @@ AM_INIT_AUTOMAKE([1.11 tar-ustar dist-bzip2 foreign -Wno-portability subdir-obje
 DIRS=""
 
 AC_ARG_ENABLE(cmulocal,
-              [AS_HELP_STRING([--enable-cmulocal],[enable local mods for CMU [[no]]])],
+              AS_HELP_STRING([--enable-cmulocal],[enable local mods for CMU]),
               [],
               enable_cmulocal=no)
 
 AC_ARG_ENABLE(sample,
-              [AS_HELP_STRING([--enable-sample],[compile sample code [[yes]]])],
+              AS_HELP_STRING([--disable-sample],[don't compile the sample code]),
               [],
               enable_sample=yes)
 
@@ -87,7 +87,7 @@ AC_PROG_INSTALL
 AC_USE_SYSTEM_EXTENSIONS
 
 AC_ARG_WITH(threads,
-            [AS_HELP_STRING([--with-threads={auto|pthread|nt|no}], [With built-in threading support])],
+            AS_HELP_STRING([--with-threads=auto|pthread|nt|no], [threading support to build with (default: auto)]),
             [],
             with_threads=auto)
 
@@ -124,7 +124,7 @@ dnl check for -R, etc. switch
 CMU_GUESS_RUNPATH_SWITCH
 
 dnl xxx compatibility
-AC_ARG_WITH(staticsasl)
+AC_ARG_WITH(staticsasl, AS_HELP_STRING([--with-staticsasl], [obsolete; use --enable-static]))
 if test "$with_staticsasl" = yes; then
 	enable_shared=yes
 	enable_static=yes
@@ -150,7 +150,7 @@ fi
 AC_SUBST(SASL_STATIC_LIB)
 SASL_STATIC_LIBS=
 
-AC_ARG_ENABLE(staticdlopen, [  --enable-staticdlopen   try dynamic plugins when we are a static libsasl [[no]] ],
+AC_ARG_ENABLE(staticdlopen, AS_HELP_STRING([--enable-staticdlopen], [try dynamic plugins when libsasl is static]),
                 enable_staticdlopen=$enableval,
                 enable_staticdlopen=no)
 
@@ -165,9 +165,9 @@ fi
 dnl Sanitizers, for testing: run "make check" to have the conformance
 dnl suite report any memory or undefined-behavior error as a failure.
 AC_ARG_ENABLE(sanitizers,
-  [AS_HELP_STRING([--enable-sanitizers@<:@=LIST@:>@],
+  AS_HELP_STRING([--enable-sanitizers@<:@=LIST@:>@],
     [build with the comma-separated -fsanitize LIST, for testing
-     (default LIST: address,undefined) [no]])],
+     (default LIST: address,undefined)]),
   enable_sanitizers=$enableval,
   enable_sanitizers=no)
 
@@ -186,11 +186,20 @@ if test "$enable_sanitizers" != no; then
 fi
 AM_CONDITIONAL(SANITIZERS, test "$enable_sanitizers" != no)
 
-AC_ARG_WITH(purecov,[  --with-purecov          link with purecov])
+dnl -Werror is added to CFLAGS only after every check has run: under
+dnl -Werror, harmless warnings in autoconf's test programs would make
+dnl checks fail and silently change what gets built.
+AC_ARG_ENABLE(werror,
+  AS_HELP_STRING([--enable-werror],
+    [treat compiler warnings as errors (for developers and CI)]),
+  enable_werror=$enableval,
+  enable_werror=no)
+
+AC_ARG_WITH(purecov, AS_HELP_STRING([--with-purecov], [link with purecov]))
 if test "$with_purecov" = yes; then
   AC_CHECK_PROGS(PURECOV, purecov)
 fi
-AC_ARG_WITH(purify,[  --with-purify           link with purify])
+AC_ARG_WITH(purify, AS_HELP_STRING([--with-purify], [link with purify]))
 if test "$with_purify" = yes; then
   AC_CHECK_PROGS(PURIFY, purify)
 fi
@@ -204,7 +213,7 @@ dnl we extracted this to config/sasldb.m4
 SASL_DB_PATH_CHECK()
 SASL_DB_CHECK()
 
-AC_ARG_ENABLE(keep_db_open, [  --enable-keep-db-open   keep handle to DB open for improved performance [[no]] ],
+AC_ARG_ENABLE(keep_db_open, AS_HELP_STRING([--enable-keep-db-open], [keep the sasldb handle open, for performance]),
                 keep_db_open=$enableval,
                 keep_db_open=no)
 
@@ -224,7 +233,7 @@ AC_SUBST(SASL_DL_LIB)
 
 dnl /dev/random ?
 
-AC_ARG_WITH(devrandom, [  --with-devrandom=PATH   set the path to pseudo random number generator [[/dev/urandom]] ],
+AC_ARG_WITH(devrandom, AS_HELP_STRING([--with-devrandom=PATH], [read random numbers from PATH (default: /dev/urandom)]),
   devrandom=$withval,
   devrandom=/dev/urandom)
 AC_MSG_CHECKING(PRNG to use)
@@ -275,7 +284,7 @@ fi
 dnl See if we can provide a default logging function...
 AC_CHECK_FUNCS(syslog)
 
-AC_ARG_WITH(saslauthd, [  --with-saslauthd=DIR    enable use of the saslauth daemon using state dir DIR ],
+AC_ARG_WITH(saslauthd, AS_HELP_STRING([--with-saslauthd=DIR], [use the saslauthd daemon with state directory DIR (default: /var/state/saslauthd); --without-saslauthd builds without it]),
 		with_saslauthd=$withval,
 		with_saslauthd=yes)
 if test "$with_saslauthd" != no; then
@@ -290,7 +299,7 @@ AM_CONDITIONAL(SASLAUTHD, test "$with_saslauthd" != no)
 AC_MSG_CHECKING(if I should include saslauthd)
 AC_MSG_RESULT($with_saslauthd)
 
-AC_ARG_WITH(authdaemond, [  --with-authdaemond=PATH enable use of authdaemon with default socket=PATH [[yes]] ],
+AC_ARG_WITH(authdaemond, AS_HELP_STRING([--with-authdaemond=PATH], [use the Courier authdaemond with its socket at PATH; --without-authdaemond builds without it (default: enabled)]),
 		with_authdaemon=$withval,
 		with_authdaemon=yes)
 if test "$with_authdaemon" != no; then
@@ -305,7 +314,7 @@ AC_MSG_CHECKING(to include Courier authdaemond support)
 AC_MSG_RESULT($with_authdaemon)
 
 AC_ARG_WITH(pwcheck,
-[  --with-pwcheck=DIR     enable deprecated pwcheck daemon using statedir DIR ],
+  AS_HELP_STRING([--with-pwcheck=DIR], [use the deprecated pwcheck daemon with state directory DIR (default: /var/pwcheck)]),
 	with_pwcheck=$withval,
 	with_pwcheck=no)
 if test "$with_pwcheck" != no; then
@@ -321,7 +330,7 @@ AM_CONDITIONAL(PWCHECK, test "$with_pwcheck" != no)
 AC_MSG_CHECKING(if I should include pwcheck)
 AC_MSG_RESULT($with_pwcheck)
 
-AC_ARG_WITH(ipctype, [  --with-ipctype={unix,doors}    use ipctype [[unix]] ],
+AC_ARG_WITH(ipctype, AS_HELP_STRING([--with-ipctype=unix|doors], [IPC for saslauthd (default: unix)]),
        with_ipctype=$withval,
        with_ipctype="unix")
 IPCTYPE=$with_ipctype
@@ -333,7 +342,7 @@ if test "$with_ipctype" = "doors"; then
 fi
 AC_SUBST(LIB_DOOR)
 
-AC_ARG_ENABLE(alwaystrue, [  --enable-alwaystrue     enable the alwaystrue password verifier (discouraged)],
+AC_ARG_ENABLE(alwaystrue, AS_HELP_STRING([--enable-alwaystrue], [enable the alwaystrue password verifier (discouraged)]),
 		enable_alwaystrue=$enableval,
 		enable_alwaystrue=no)
 if test "$enable_alwaystrue" = yes; then
@@ -343,7 +352,7 @@ AC_MSG_CHECKING(if I should include the alwaystrue verifier)
 AC_MSG_RESULT($enable_alwaystrue)
 
 dnl sasl_checkapop support
-AC_ARG_ENABLE(checkapop, [  --enable-checkapop      enable use of sasl_checkapop [[yes]] ],
+AC_ARG_ENABLE(checkapop, AS_HELP_STRING([--disable-checkapop], [disable sasl_checkapop]),
   checkapop=$enableval,
   checkapop=yes)
 
@@ -355,35 +364,124 @@ else
   AC_MSG_RESULT(disabled)
 fi
 
-CMU_HAVE_OPENSSL
-AC_MSG_CHECKING(for OpenSSL)
-AC_MSG_RESULT($with_openssl)
-if test "$with_openssl" = no; then
-  AC_MSG_ERROR(OpenSSL not found)
-fi
+AC_ARG_WITH(crypto,
+  AS_HELP_STRING([--with-crypto=openssl|callbacks|cng],
+                 [cryptographic backend (default: openssl)]),
+  [], [with_crypto=openssl])
+AS_CASE([$with_crypto],
+  [openssl], [
+    CMU_HAVE_OPENSSL
+    AC_MSG_CHECKING(for OpenSSL)
+    AC_MSG_RESULT($with_openssl)
+    AS_IF([test "$with_openssl" = no], [AC_MSG_ERROR([OpenSSL not found])])
+    AC_DEFINE([HAVE_OPENSSL], [1], [Use the built-in OpenSSL crypto backend])
+    CRYPTO_LIBS="-lcrypto $LIB_RSAREF"
+  ],
+  [cng], [
+    with_openssl=no
+    save_LIBS="$LIBS"
+    LIBS="$LIBS -lbcrypt"
+    AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+#include <windows.h>
+#include <bcrypt.h>
+#ifndef _WIN32
+#error Native Windows target required
+#endif
+#ifndef BCRYPT_SHA256_ALG_HANDLE
+#error Windows 10 SDK required
+#endif
+]], [[
+    ULONG length, size;
+    return BCryptGetProperty(BCRYPT_SHA256_ALG_HANDLE, BCRYPT_HASH_LENGTH,
+                              (PUCHAR)&length, sizeof(length), &size, 0);
+]])], [], [AC_MSG_ERROR([CNG requires Windows and the Windows 10 SDK or later])])
+    LIBS="$save_LIBS"
+    CRYPTO_LIBS=-lbcrypt
+    AC_DEFINE([HAVE_CNG], [1], [Use the built-in Windows CNG crypto backend])
+    AC_DEFINE([HAVE_SHA512], [1], [Do we have SHA512?])
+  ],
+  [callbacks], [
+    with_openssl=no
+    CRYPTO_LIBS=
+    AC_DEFINE([HAVE_SHA512], [1], [Do we have SHA512?])
+  ],
+  [AC_MSG_ERROR([unsupported cryptographic backend: $with_crypto])])
+dnl saslauthd's password cache and LDAP verifier still use OpenSSL directly.
+AS_IF([test "$with_crypto" != openssl && test "$with_saslauthd" != no],
+      [AC_MSG_ERROR([saslauthd requires --with-crypto=openssl; use --without-saslauthd with callbacks or cng])])
+AC_SUBST([CRYPTO_LIBS])
+AM_CONDITIONAL([HAVE_OPENSSL], [test "$with_crypto" = openssl])
+AM_CONDITIONAL([HAVE_CNG], [test "$with_crypto" = cng])
 
 dnl SCRAM
-AC_ARG_ENABLE(scram, [  --enable-scram            enable SCRAM authentication [[yes]] ],
+AC_ARG_ENABLE(scram, AS_HELP_STRING([--disable-scram], [disable SCRAM authentication]),
   scram=$enableval,
   scram=yes)
 
 AC_MSG_CHECKING(SCRAM)
 if test "$scram" != no; then
   AC_MSG_RESULT(enabled)
-  SCRAM_LIBS="-lcrypto $LIB_RSAREF"
+  SCRAM_LIBS="$CRYPTO_LIBS"
 
   SASL_MECHS="$SASL_MECHS libscram.la"
   if test "$enable_static" = yes; then
-    SASL_STATIC_SRCS="$SASL_STATIC_SRCS \$(top_srcdir)/plugins/scram.c"
-    SASL_STATIC_OBJS="$SASL_STATIC_OBJS scram.o"
+    SASL_STATIC_SRCS="$SASL_STATIC_SRCS \$(top_srcdir)/plugins/scram.c \$(top_srcdir)/common/saslprep.c"
+    SASL_STATIC_OBJS="$SASL_STATIC_OBJS scram.o saslprep.o"
     SASL_STATIC_LIBS="$SASL_STATIC_LIBS $SCRAM_LIBS"
     AC_DEFINE(STATIC_SCRAM, [], [Link SCRAM Statically])
   fi
-
-  AC_SUBST(SCRAM_LIBS)
 else
   AC_MSG_RESULT(disabled)
 fi
+
+dnl ICU, for SASLprep (RFC 4013) in SCRAM
+AC_ARG_WITH(icu, AS_HELP_STRING([--with-icu],
+    [use ICU for SASLprep in SCRAM (default: if found)]),
+  with_icu=$withval,
+  with_icu=auto)
+
+ICU_CFLAGS=
+ICU_LIBS=
+if test "$scram" != no && test "$with_icu" != no; then
+  AC_PATH_TOOL([PKG_CONFIG], [pkg-config])
+  if test -n "$PKG_CONFIG" && $PKG_CONFIG --exists icu-uc; then
+    ICU_CFLAGS=`$PKG_CONFIG --cflags icu-uc`
+    ICU_LIBS=`$PKG_CONFIG --libs icu-uc`
+  else
+    ICU_LIBS="-licuuc"
+  fi
+
+  AC_MSG_CHECKING([for ICU SASLprep])
+  icu_save_CPPFLAGS="$CPPFLAGS"
+  icu_save_LIBS="$LIBS"
+  CPPFLAGS="$CPPFLAGS $ICU_CFLAGS"
+  LIBS="$ICU_LIBS $LIBS"
+  AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <unicode/usprep.h>]],
+      [[UErrorCode err = U_ZERO_ERROR;
+        usprep_close(usprep_openByType(USPREP_RFC4013_SASLPREP, &err));]])],
+    [have_icu=yes], [have_icu=no])
+  CPPFLAGS="$icu_save_CPPFLAGS"
+  LIBS="$icu_save_LIBS"
+  AC_MSG_RESULT($have_icu)
+
+  if test "$have_icu" = yes; then
+    AC_DEFINE(HAVE_ICU, 1, [Use ICU for SASLprep])
+    CPPFLAGS="$CPPFLAGS $ICU_CFLAGS"
+    SCRAM_LIBS="$SCRAM_LIBS $ICU_LIBS"
+    if test "$enable_static" = yes; then
+      SASL_STATIC_LIBS="$SASL_STATIC_LIBS $ICU_LIBS"
+    fi
+  elif test "$with_icu" = yes; then
+    AC_MSG_ERROR([--with-icu was given, but ICU (icu-uc) wasn't found])
+  else
+    ICU_LIBS=
+  fi
+fi
+if test "$scram" != no && test "$have_icu" != yes; then
+  AC_MSG_WARN([Building SCRAM without ICU: the "saslprep" option defaults to "raw", which doesn't SASLprep usernames and passwords as RFC 5802 requires])
+fi
+AC_SUBST(SCRAM_LIBS)
+AM_CONDITIONAL([SCRAM], [test "$scram" != no])
 
 dnl Kerberos based Mechanisms
 SASL_GSSAPI_CHK
@@ -418,7 +516,7 @@ if test "$gssapi" != "no"; then
   fi
 
   AC_MSG_CHECKING(to use mutexes aroung GSS calls)
-  AC_ARG_ENABLE(gss_mutexes, [  --enable-gss_mutexes     use mutexes around calls to the GSS library],
+  AC_ARG_ENABLE(gss_mutexes, AS_HELP_STRING([--enable-gss-mutexes], [use mutexes around calls to the GSS library (default: yes with MIT Kerberos)]),
                 use_gss_mutexes=$enableval,
                 use_gss_mutexes=$mutex_default)
   if test $use_gss_mutexes = "yes"; then
@@ -427,7 +525,7 @@ if test "$gssapi" != "no"; then
   AC_MSG_RESULT($use_gss_mutexes)
 
   AC_MSG_CHECKING(to use GSS delgation with ccache store)
-  AC_ARG_ENABLE(gss_ccache, [  --enable-gss-ccache       allow delegation of cached credentials],
+  AC_ARG_ENABLE(gss_ccache, AS_HELP_STRING([--enable-gss-ccache], [allow delegation of cached credentials (default: yes if the GSS library has gss_store_cred_into)]),
                 use_gss_ccache=$enableval,
                 use_gss_ccache=$ccache_default)
 
@@ -437,7 +535,7 @@ if test "$gssapi" != "no"; then
   AC_MSG_RESULT($use_gss_ccache)
 
   AC_MSG_CHECKING(to use GSS service keytab loading with gss_acquire_cred_from)
-  AC_ARG_ENABLE(gss_load_from, [  --enable-gss-load-from  allow GSSProxy friendly keytab load],
+  AC_ARG_ENABLE(gss_load_from, AS_HELP_STRING([--enable-gss-load-from], [load keytabs in a GSSProxy-friendly way (default: yes if the GSS library has gss_acquire_cred_from)]),
                 use_gss_load_from=$enableval,
                 use_gss_load_from=$load_from_default)
 
@@ -449,7 +547,7 @@ fi
 
 SASL2_CRYPT_CHK
 
-AC_ARG_ENABLE(sia, [  --enable-sia            enable SIA authentication [no] ],
+AC_ARG_ENABLE(sia, AS_HELP_STRING([--enable-sia], [enable SIA authentication]),
   sia=$enableval,
   sia=no)
 LIB_SIA=""
@@ -463,7 +561,7 @@ if test "$sia" != no; then
 fi
 AC_SUBST(LIB_SIA)
 
-AC_ARG_ENABLE(auth-sasldb, [  --enable-auth-sasldb    enable experimental SASLdb authentication module [no] ],
+AC_ARG_ENABLE(auth-sasldb, AS_HELP_STRING([--enable-auth-sasldb], [enable the experimental saslauthd sasldb module]),
   authsasldb=$enableval,
   authsasldb=no)
 if test "$authsasldb" != no; then
@@ -473,14 +571,14 @@ if test "$authsasldb" != no; then
 fi
 AM_CONDITIONAL(AUTH_SASLDB, test "$authsasldb" != no)
 
-AC_ARG_ENABLE(httpform, [  --enable-httpform       enable HTTP form authentication [[no]] ],
+AC_ARG_ENABLE(httpform, AS_HELP_STRING([--enable-httpform], [enable HTTP form authentication]),
   httpform=$enableval,
   httpform=no)
 if test "$httpform" != no; then
   AC_DEFINE(HAVE_HTTPFORM,[],[Include HTTP form Support])
 fi
 
-AC_ARG_WITH(pam, AS_HELP_STRING([--with-pam=DIR],[use PAM (rooted in DIR) [yes]]),,
+AC_ARG_WITH(pam, AS_HELP_STRING([--with-pam=DIR],[use PAM from DIR; --without-pam builds without it (default: enabled)]),,
 	with_pam=yes)
 if test "$with_pam" != no; then
   if test -d $with_pam; then
@@ -501,6 +599,33 @@ LIB_PAM=""
 if test "$with_pam" != no; then
   AC_DEFINE(HAVE_PAM,[],[Support for PAM?])
   LIB_PAM="-lpam"
+
+  dnl Linux-PAM and OpenPAM pass the conversation function const messages;
+  dnl Solaris doesn't.  Warnings are errors here, so a mismatch fails.
+  AC_CACHE_CHECK([whether the PAM conversation function takes const messages],
+    [sasl_cv_pam_conv_const], [
+    cmu_saved_werror=$ac_c_werror_flag
+    ac_c_werror_flag=yes
+    AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <stddef.h>
+#include <security/pam_appl.h>
+static int conv(int n, const struct pam_message **m,
+                struct pam_response **r, void *d)
+{ return n + (m != NULL) + (r != NULL) + (d != NULL); }
+      ]], [[
+struct pam_conv c;
+c.conv = conv;
+c.appdata_ptr = NULL;
+return c.appdata_ptr != NULL;
+      ]])], [sasl_cv_pam_conv_const=yes], [sasl_cv_pam_conv_const=no])
+    ac_c_werror_flag=$cmu_saved_werror])
+  if test "$sasl_cv_pam_conv_const" = yes; then
+    AC_DEFINE(PAM_CONV_CONST, [const],
+      [Define to const if the PAM conversation function takes const messages])
+  else
+    AC_DEFINE(PAM_CONV_CONST, [],
+      [Define to const if the PAM conversation function takes const messages])
+  fi
 fi
 AC_SUBST(LIB_PAM)
 
@@ -508,7 +633,7 @@ dnl PLAIN
 SASL_PLAIN_CHK
 
 dnl ANONYMOUS
-AC_ARG_ENABLE(anon, [  --enable-anon           enable ANONYMOUS authentication [[yes]] ],
+AC_ARG_ENABLE(anon, AS_HELP_STRING([--disable-anon], [disable ANONYMOUS authentication]),
   anon=$enableval,
   anon=yes)
 
@@ -525,14 +650,32 @@ else
   AC_MSG_RESULT(disabled)
 fi
 
+dnl OAUTHBEARER
+AC_ARG_ENABLE(oauthbearer,
+  AS_HELP_STRING([--disable-oauthbearer], [disable OAUTHBEARER and XOAUTH2 authentication]),
+  oauthbearer=$enableval, oauthbearer=yes)
+
+AC_MSG_CHECKING(OAUTHBEARER and XOAUTH2)
+if test "$oauthbearer" != no; then
+  AC_MSG_RESULT(enabled)
+  SASL_MECHS="$SASL_MECHS liboauthbearer.la"
+  if test "$enable_static" = yes; then
+    SASL_STATIC_OBJS="$SASL_STATIC_OBJS oauthbearer.o"
+    SASL_STATIC_SRCS="$SASL_STATIC_SRCS \$(top_srcdir)/plugins/oauthbearer.c"
+    AC_DEFINE(STATIC_OAUTHBEARER, [], [Link OAUTHBEARER Statically])
+  fi
+else
+  AC_MSG_RESULT(disabled)
+fi
+
 dnl OPAQUE: experimental, so it's only built when asked for
 AC_ARG_WITH(opaque, AS_HELP_STRING([--with-opaque],
-    [build the experimental OPAQUE mechanism, with libopaque or libsodium [no]]),
+    [build the experimental OPAQUE mechanism, with libopaque or libsodium]),
   opaque=$withval,
   opaque=no)
 
 dnl --enable-opaque used to turn it on, and was the default
-AC_ARG_ENABLE(opaque, [], [
+AC_ARG_ENABLE(opaque, AS_HELP_STRING([--enable-opaque], [obsolete; use --with-opaque]), [
   AC_MSG_WARN([--enable-opaque is obsolete; use --with-opaque])
   opaque=$enableval])
 
@@ -584,7 +727,7 @@ else
 fi
 
 AC_MSG_CHECKING(to include LDAP support)
-AC_ARG_WITH(ldap, [  --with-ldap=DIR         use LDAP (in DIR) for saslauthd [no] ],
+AC_ARG_WITH(ldap, AS_HELP_STRING([--with-ldap=DIR], [use LDAP from DIR for saslauthd]),
 	with_ldap=$withval,
 	with_ldap=no)
 AC_MSG_RESULT($with_ldap)
@@ -597,7 +740,7 @@ fi
 LDAP_LIBS=""
 if test "$with_ldap" != no; then
   AC_CHECK_LIB(ldap, ldap_initialize, [ AC_DEFINE(HAVE_LDAP,[],[Support for LDAP?])
-                                        LDAP_LIBS="-lldap -llber -lcrypto $LIB_RSAREF"
+                                        LDAP_LIBS="-lldap -llber $CRYPTO_LIBS"
 					],,-llber)
 fi
 AC_SUBST(LDAP_LIBS)
@@ -611,7 +754,7 @@ dnl
 dnl doesn't require mysql or postgres if --disable-sql is chosen
 dnl requires at least one (but not both) if --enable-sql is chosen
 
-AC_ARG_ENABLE(sql, [  --enable-sql            enable SQL auxprop [[no]] ],
+AC_ARG_ENABLE(sql, AS_HELP_STRING([--enable-sql], [enable the SQL auxprop plugin]),
   sql=$enableval,
   sql=no)
 
@@ -629,7 +772,7 @@ else
 fi
 
 dnl MySQL
-AC_ARG_WITH(mysql,  [  --with-mysql=PATH       use MySQL from PATH ],
+AC_ARG_WITH(mysql, AS_HELP_STRING([--with-mysql=PATH], [use MySQL from PATH]),
   with_mysql=$withval,
   with_mysql=$sql)
 
@@ -654,14 +797,38 @@ fi
 
 LIB_MYSQL=""
 
+dnl Prefer mysql_config, which MySQL and MariaDB both ship: it knows the
+dnl include directory and the extra libraries, such as -lz, that a
+dnl static libmysqlclient needs.
+MYSQL_CONFIG=
+case "$with_mysql" in
+    no) ;;
+    notfound) AC_PATH_PROG(MYSQL_CONFIG, mysql_config) ;;
+    *) if test -x "$with_mysql/bin/mysql_config"; then
+           MYSQL_CONFIG="$with_mysql/bin/mysql_config"
+       fi ;;
+esac
+
+if test -n "$MYSQL_CONFIG"; then
+     LIB_MYSQL=`$MYSQL_CONFIG --libs`
+     save_CPPFLAGS=$CPPFLAGS
+     save_LIBS=$LIBS
+     CPPFLAGS="$CPPFLAGS `$MYSQL_CONFIG --include`"
+     LIBS="$LIB_MYSQL $LIBS"
+     AC_CHECK_FUNC(mysql_select_db,
+           AC_DEFINE(HAVE_MYSQL, [], [Do we have mysql support?]),
+           [AC_MSG_WARN(MySQL library from $MYSQL_CONFIG does not work)
+            CPPFLAGS=$save_CPPFLAGS
+            LIB_MYSQL=""
+            with_mysql=no])
+     LIBS=$save_LIBS
+else
 case "$with_mysql" in
     no) true;;
     notfound)
      save_LDFLAGS=$LDFLAGS
-     LIB_MYSQL=`mysql_config --libs`
      LIB_MYSQL="-lmysqlclient"
      LDFLAGS="$LDFLAGS $LIB_MYSQL"
-     # CPPFLAGS="${CPPFLAGS} `mysql_config --include`"
      AC_CHECK_LIB(mysqlclient, mysql_select_db,
            AC_DEFINE(HAVE_MYSQL, [], [Do we have mysql support?]),
            [AC_MSG_WARN(MySQL library mysqlclient does not work)
@@ -703,10 +870,11 @@ case "$with_mysql" in
        LDFLAGS=$save_LDFLAGS;;
          
 esac
+fi
 AC_SUBST(LIB_MYSQL)
 
 dnl PgSQL
-AC_ARG_WITH(pgsql,  [  --with-pgsql=PATH       use PostgreSQL from PATH ],
+AC_ARG_WITH(pgsql, AS_HELP_STRING([--with-pgsql=PATH], [use PostgreSQL from PATH]),
   with_pgsql=$withval,
   with_pgsql=$sql)
 
@@ -783,7 +951,7 @@ esac
 AC_SUBST(LIB_PGSQL)
 
 dnl SQLite
-AC_ARG_WITH(sqlite,  [  --with-sqlite=PATH       use SQLite from PATH ],
+AC_ARG_WITH(sqlite, AS_HELP_STRING([--with-sqlite=PATH], [use SQLite from PATH]),
   with_sqlite=$withval,
   with_sqlite=$sql)
 
@@ -835,7 +1003,7 @@ esac
 AC_SUBST(LIB_SQLITE)
 
 dnl SQLite3
-AC_ARG_WITH(sqlite3,  [  --with-sqlite3=PATH       use SQLite3 from PATH ],
+AC_ARG_WITH(sqlite3, AS_HELP_STRING([--with-sqlite3=PATH], [use SQLite3 from PATH]),
   with_sqlite3=$withval,
   with_sqlite3=$sql)
 
@@ -897,9 +1065,10 @@ fi
 if test "$enable_shared" = yes; then
 	AC_DEFINE(DO_DLOPEN,[],[Should we build a shared plugin (via dlopen) library?])
 fi
+AM_CONDITIONAL(SASL_SHARED, test "$enable_shared" = yes)
 
 dnl LDAPDB
-AC_ARG_ENABLE(ldapdb, [  --enable-ldapdb         enable LDAPDB plugin [no] ],
+AC_ARG_ENABLE(ldapdb, AS_HELP_STRING([--enable-ldapdb], [enable the LDAPDB plugin]),
   ldapdb=$enableval,
   ldapdb=no)
 AC_MSG_CHECKING(LDAPDB)
@@ -960,16 +1129,21 @@ fi
 AC_SUBST(SASL_MECHS)
 AC_SUBST(SASL_STATIC_SRCS)
 AC_SUBST(SASL_STATIC_OBJS)
+dnl The static plugins are compiled with libtool, so that they get its PIC
+dnl flags when configured --with-pic; it leaves the objects we archive.
+SASL_STATIC_LTOBJS=
+for o in $SASL_STATIC_OBJS; do
+  SASL_STATIC_LTOBJS="$SASL_STATIC_LTOBJS ${o%.o}.lo"
+done
+AC_SUBST(SASL_STATIC_LTOBJS)
 AC_SUBST(SASL_STATIC_LIBS)
 
-AC_ARG_WITH(plugindir, [  --with-plugindir=DIR    set the directory where plugins will
-                          be found [[LIBDIR/sasl2]] ],
+AC_ARG_WITH(plugindir, AS_HELP_STRING([--with-plugindir=DIR], [find plugins in DIR (default: LIBDIR/sasl2)]),
   plugindir=$withval,
   plugindir='${libdir}/sasl2')
 AC_SUBST(plugindir)
 
-AC_ARG_WITH(configdir, [   --with-configdir=DIR    set the directory where config files will
-                          be found [PLUGINDIR:SYSCONFDIR/sasl2] ],
+AC_ARG_WITH(configdir, AS_HELP_STRING([--with-configdir=DIR], [find config files in DIR (default: PLUGINDIR:SYSCONFDIR/sasl2)]),
   configdir=$withval,
   configdir='${plugindir}:${sysconfdir}/sasl2')
 AC_SUBST(configdir)
@@ -977,7 +1151,7 @@ AC_SUBST(configdir)
 building_for_macosx=no
 case "$host_os" in
         darwin*)
-AC_ARG_ENABLE(macos-framework, [  --disable-macos-framework       disable building and installing replacement SASL2 Framework for MacOS X-provided SASL Framework [[no]]],building_for_macosx=$enableval,building_for_macosx=yes)
+AC_ARG_ENABLE(macos-framework, AS_HELP_STRING([--disable-macos-framework], [don't build and install a SASL2 framework to replace macOS's]),building_for_macosx=$enableval,building_for_macosx=yes)
         ;;
 esac
 AM_CONDITIONAL(MACOSX, test "$building_for_macosx" = yes)
@@ -993,7 +1167,7 @@ fi
 
 dnl dmalloc tests
 AC_MSG_CHECKING(for dmalloc library)
-AC_ARG_WITH(dmalloc, [  --with-dmalloc=DIR      with DMALLOC support (for test applications) [[no]] ],
+AC_ARG_WITH(dmalloc, AS_HELP_STRING([--with-dmalloc=DIR], [use dmalloc from DIR in the test applications]),
 	with_dmalloc=$withval,
 	with_dmalloc=no)
 
@@ -1023,7 +1197,7 @@ AC_SUBST(DMALLOC_LIBS)
 
 dnl sfio tests
 AC_MSG_CHECKING(for sfio library)
-AC_ARG_WITH(sfio, [  --with-sfio=DIR         with SFIO support (for smtptest/libsfsasl) [[no]] ],
+AC_ARG_WITH(sfio, AS_HELP_STRING([--with-sfio=DIR], [use SFIO from DIR for smtptest and libsfsasl]),
 	with_sfio=$withval,
 	with_sfio=no)
 
@@ -1111,36 +1285,36 @@ AC_SUBST(LTSNPRINTFOBJS)
 dnl do we need to link in -lresolv?
 AC_CHECK_LIB(resolv, inet_aton)
 
-dnl Check for getaddrinfo
-GETADDRINFOOBJS=""
-sasl_cv_getaddrinfo=yes
-IPv6_CHECK_FUNC(getaddrinfo, [IPv6_CHECK_FUNC(gai_strerror,
-                [AC_DEFINE(HAVE_GETADDRINFO,[],[Do we have a getaddrinfo() function?])
-                sasl_cv_getaddrinfo=no])])
-if test $sasl_cv_getaddrinfo = yes; then
-    AC_LIBOBJ(getaddrinfo)
-    GETADDRINFOOBJS="../lib/getaddrinfo.o"
-    LTGETADDRINFOOBJS="../lib/getaddrinfo.lo"
+dnl getaddrinfo() and getnameinfo() are required: the old replacements
+dnl weren't thread-safe (#171).  Windows declares them in ws2tcpip.h.
+AC_CACHE_CHECK([for getaddrinfo and getnameinfo], [sasl_cv_have_getaddrinfo], [
+    sasl_save_LIBS=$LIBS
+    LIBS="$LIBS $LIB_SOCKET"
+    AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#endif
+]], [[
+struct addrinfo *ai = 0;
+char host[64];
+(void) getaddrinfo("localhost", 0, 0, &ai);
+freeaddrinfo(ai);
+(void) gai_strerror(0);
+return getnameinfo(0, 0, host, sizeof(host), 0, 0, 0);
+]])], [sasl_cv_have_getaddrinfo=yes], [sasl_cv_have_getaddrinfo=no])
+    LIBS=$sasl_save_LIBS])
+if test "$sasl_cv_have_getaddrinfo" != yes; then
+    AC_MSG_ERROR([getaddrinfo() and getnameinfo() are required])
 fi
-AC_SUBST(GETADDRINFOOBJS)
-AC_SUBST(LTGETADDRINFOOBJS)
-
-dnl Check for getnameinfo
-GETNAMEINFOOBJS=""
-sasl_cv_getnameinfo=no
-IPv6_CHECK_FUNC(getnameinfo,
-		[AC_DEFINE(HAVE_GETNAMEINFO,[],[Do we have a getnameinfo() function?])], [sasl_cv_getnameinfo=yes])
-if test $sasl_cv_getnameinfo = yes; then
-	AC_LIBOBJ(getnameinfo)
-        GETNAMEINFOOBJS="../lib/getnameinfo.o"
-        LTGETNAMEINFOOBJS="../lib/getnameinfo.lo"
-fi
-AC_SUBST(GETNAMEINFOOBJS)
-AC_SUBST(LTGETNAMEINFOOBJS)
 
 dnl check for getpwnam
 sasl_cv_getpwnam=no
-AC_CHECK_FUNC(getpwnam, [AC_DEFINE(HAVE_GETPWNAM,[],
+AC_CHECK_FUNC(getpwnam, [AC_DEFINE(HAVE_GETPWNAM,[1],
 	[do we have getpwnam()?])], [sasl_cv_getpwnam=yes])
 AC_SUBST(GETPWNAM)
 
@@ -1165,6 +1339,13 @@ AC_SUBST(GETPID)
 LTLIBOBJS=`echo "$LIB@&t@OBJS" | sed 's,\.[[^.]]* ,.lo ,g;s,\.[[^.]]*$,.lo,'`
 AM_CONDITIONAL(BUILD_LIBOBJ, test "$LTLIBOBJS" != "")
 AC_SUBST(LTLIBOBJS)
+# saslauthd links the same replacement objects from lib/.  Prefix them
+# here: $(addprefix) is GNU make only.
+SASLAUTHD_LTLIBOBJS=
+for sasl_obj in $LTLIBOBJS; do
+  SASLAUTHD_LTLIBOBJS="$SASLAUTHD_LTLIBOBJS \${top_srcdir}/lib/$sasl_obj"
+done
+AC_SUBST(SASLAUTHD_LTLIBOBJS)
 
 AC_C_CONST
 AC_C_INLINE
@@ -1175,7 +1356,7 @@ AC_CHECK_HEADERS_ONCE([sys/time.h])
 
 AC_HEADER_DIRENT
 AC_HEADER_SYS_WAIT
-AC_CHECK_HEADERS(crypt.h dlfcn.h fcntl.h limits.h malloc.h paths.h strings.h sys/file.h sys/time.h syslog.h time.h unistd.h inttypes.h sys/uio.h sys/param.h sysexits.h stdarg.h varargs.h krb5.h netinet/in.h netdb.h sys/un.h string.h termios.h getopt.h arpa/inet.h sys/socket.h)
+AC_CHECK_HEADERS(crypt.h dlfcn.h fcntl.h limits.h malloc.h paths.h strings.h sys/file.h sys/time.h syslog.h time.h unistd.h inttypes.h sys/uio.h sys/param.h sysexits.h stdarg.h varargs.h krb5.h netinet/in.h netdb.h sys/un.h string.h termios.h getopt.h arpa/inet.h sys/socket.h sys/random.h)
 
 IPv6_CHECK_SS_FAMILY()
 IPv6_CHECK_SA_LEN()
@@ -1183,7 +1364,7 @@ IPv6_CHECK_SOCKLEN_T()
 
 #AC_FUNC_MEMCMP
 #AC_FUNC_VPRINTF
-AC_CHECK_FUNCS(gethostname getdomainname getpwnam getspnam gettimeofday inet_aton memcpy memmem mkdir select socket strchr strdup strerror strspn strstr strtol jrand48 getpassphrase asprintf strlcat strlcpy)
+AC_CHECK_FUNCS(gethostname getdomainname getpwnam getspnam gettimeofday inet_aton memcpy memmem mkdir select socket strchr strdup strerror strspn strstr strtol jrand48 getpassphrase asprintf strlcat strlcpy getrandom arc4random_buf)
 
 if test $ac_cv_func_getspnam = yes; then
 	AC_MSG_CHECKING(if getpwnam_r/getspnam_r take 5 arguments)
@@ -1201,7 +1382,28 @@ char pwdata[512];
 			[Define if your getpwnam_r()/getspnam_r()
 			functions take 5 arguments])],[AC_MSG_RESULT(no)
 	])
+
+	dnl Solaris has a POSIX getpwnam_r() but only a 4-argument getspnam_r().
+	AC_MSG_CHECKING(if getspnam_r takes 5 arguments)
+	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <shadow.h>
+		]], [[
+struct spwd *sp;
+struct spwd spbuf;
+char spdata[512];
+(void) getspnam_r("bin", &spbuf, spdata, sizeof(spdata), &sp);
+		]])],[AC_MSG_RESULT(yes)
+		 AC_DEFINE(GETSPNAM_R_5ARG, 1,
+			[Define if your getspnam_r() function takes 5 arguments])],
+		[AC_MSG_RESULT(no)
+	])
 fi
+
+dnl crypt_r() is glibc's; elsewhere (Solaris) crypt() is thread-safe.
+cmu_saved_LIBS=$LIBS
+LIBS="$LIBS $LIB_CRYPT"
+AC_CHECK_FUNCS(crypt_r)
+LIBS=$cmu_saved_LIBS
 
 if test $enable_cmulocal = yes; then
     AC_MSG_WARN(enabling CMU local kludges)
@@ -1217,7 +1419,7 @@ AC_SUBST(DIRS)
 dnl documentation generation (sphinx, perl2rst)
 AC_ARG_VAR(SPHINX_BUILD, [Location of sphinx-build])
 AC_ARG_WITH([sphinx-build],
-            AS_HELP_STRING([with-sphinx-build=(yes|no|PATH)], [Look for sphinx-build in PATH]),
+            AS_HELP_STRING([--with-sphinx-build=PATH], [use sphinx-build from PATH; --without-sphinx-build skips the docs (default: search PATH)]),
             [with_sphinx_build=$withval],
             [with_sphinx_build=yes])
 AS_CASE([$with_sphinx_build],
@@ -1323,8 +1525,6 @@ struct iovec {
 #define _GNU_SOURCE
 #endif
 
-#define SASL_PATH_ENV_VAR "SASL_PATH"
-#define SASL_CONF_PATH_ENV_VAR "SASL_CONF_PATH"
 
 #include <stdlib.h>
 #include <sys/types.h>
@@ -1341,6 +1541,7 @@ struct iovec {
 # endif
 #else /* WIN32 */
 # include <winsock2.h>
+# include <ws2tcpip.h>
 #endif /* WIN32 */
 #include <string.h>
 
@@ -1362,27 +1563,6 @@ struct sockaddr_storage {
 #ifndef AF_INET6
 /* Define it to something that should never appear */
 #define	AF_INET6	AF_MAX
-#endif
-
-#ifndef HAVE_GETADDRINFO
-#define	getaddrinfo	sasl_getaddrinfo
-#define	freeaddrinfo	sasl_freeaddrinfo
-#define	gai_strerror	sasl_gai_strerror
-#endif
-
-#ifndef HAVE_GETNAMEINFO
-#define	getnameinfo	sasl_getnameinfo
-#endif
-
-#if !defined(HAVE_GETNAMEINFO) || !defined(HAVE_GETADDRINFO)
-#include "gai.h"
-#endif
-
-#ifndef AI_NUMERICHOST   /* support glibc 2.0.x */
-#define AI_NUMERICHOST  4
-#define NI_NUMERICHOST  2
-#define NI_NAMEREQD     4
-#define NI_NUMERICSERV  8
 #endif
 
 #ifndef HAVE_SYSEXITS_H
@@ -1447,6 +1627,10 @@ AH_BOTTOM([#if defined __GNUC__ &&  __GNUC__ > 6
     #define GCC_FALLTHROUGH /* fall through */
 #endif
 ])
+
+if test "$enable_werror" = yes; then
+  CFLAGS="$CFLAGS -Werror"
+fi
 
 AC_CONFIG_HEADERS(config.h)
 

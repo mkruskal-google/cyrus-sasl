@@ -25,8 +25,8 @@
  * DAMAGE.
  * END COPYRIGHT */
 
-#ifndef _LAK_H
-#define _LAK_H
+#ifndef SASLAUTHD_LAK_H
+#define SASLAUTHD_LAK_H
 
 #include <ldap.h>
 #include <lber.h>
@@ -58,6 +58,7 @@
 
 #define LAK_BUF_LEN 128
 #define LAK_DN_LEN 4096
+#define LAK_PASSWORD_LEN 1025	/* saslauthd's MAX_REQ_LEN + 1 */
 #define LAK_PATH_LEN 1024
 #define LAK_URL_LEN LAK_PATH_LEN
 
@@ -107,7 +108,7 @@ typedef struct lak_user {
     char authz_id[LAK_BUF_LEN];
     char mech[LAK_BUF_LEN];
     char realm[LAK_BUF_LEN];
-    char password[LAK_BUF_LEN];
+    char password[LAK_PASSWORD_LEN];
 } LAK_USER;
 
 
@@ -130,6 +131,6 @@ void lak_close(LAK *);
 int lak_authenticate(LAK *, const char *, const char *, const char *, const char *);
 int lak_retrieve(LAK *, const char *, const char *, const char *, const char **, LAK_RESULT **);
 void lak_result_free(LAK_RESULT *);
-char *lak_error(const int errno);
+const char *lak_error(const int errno);
 
-#endif  /* _LAK_H */
+#endif  /* SASLAUTHD_LAK_H */

@@ -101,6 +101,8 @@ static const char * GSSAPI_BLANK_STRING = "";
 
 static gss_OID_desc gss_spnego_oid = { 6, (void *) "\x2b\x06\x01\x05\x05\x02" };
 static gss_OID_desc gss_krb5_oid = { 9, (void *) "\x2a\x86\x48\x86\xf7\x12\x01\x02\x02" };
+static gss_OID_desc gss_krb5_nt_principal_oid =
+    { 10, (void *) "\x2a\x86\x48\x86\xf7\x12\x01\x02\x02\x01" };
 
 #if !defined(HAVE_GSS_C_NT_HOSTBASED_SERVICE) && !defined(GSS_C_NT_HOSTBASED_SERVICE)
 extern gss_OID gss_nt_service_name;
@@ -609,10 +611,8 @@ static int sasl_gss_free_context_contents(context_t *text)
     }
 
 #ifdef GSS_USE_CCACHE_STORE
-    if (text->ccname) {
-      free(text->ccname);
-      text->ccname = NULL;
-    }
+    free(text->ccname);
+    text->ccname = NULL;
 #endif
 
     if ( text->server_creds != GSS_C_NO_CREDENTIAL) {
@@ -784,6 +784,8 @@ static int gssapi_get_ssf(context_t *text, sasl_ssf_t *mech_ssf)
     }
 
 fallback:
+#else
+    (void) text;
 #endif
     *mech_ssf = K5_MIN_SSF;
     return SASL_OK;
@@ -792,12 +794,21 @@ fallback:
 /* The GSS-SPNEGO mechanism does not do SSF negotiation, instead it uses the
  * flags negotiated by GSSAPI to determine if confidentiality or integrity are
  * used. These flags are stored in text->qop transalated as layers by the
- * caller */
+ * caller.
+ *
+ * Since both sides derive the layer from the same context flags and neither
+ * can pick a different one, check the result against our own security
+ * properties and fail if they can't be met: installing a layer that the
+ * application didn't allow (or not installing one the peer will use) leaves
+ * the two sides unable to talk to each other. */
 static int gssapi_spnego_ssf(context_t *text,
                              sasl_security_properties_t *props,
+                             sasl_ssf_t external_ssf,
                              sasl_out_params_t *oparams)
 {
     int ret;
+    sasl_ssf_t allowed_ssf;
+    unsigned maxbufsize;
 
     if (text->qop & LAYER_CONFIDENTIALITY) {
         oparams->encode = &gssapi_privacy_encode;
@@ -817,7 +828,35 @@ static int gssapi_spnego_ssf(context_t *text,
         oparams->mech_ssf = 0;
     }
 
+    if (props->min_ssf > external_ssf + oparams->mech_ssf) {
+        text->utils->seterror(text->utils->conn, 0,
+                              "GSS-SPNEGO context provides SSF %d, "
+                              "but at least %d is required",
+                              oparams->mech_ssf,
+                              props->min_ssf - external_ssf);
+        return SASL_TOOWEAK;
+    }
+
+    allowed_ssf = (props->max_ssf > external_ssf) ?
+                  props->max_ssf - external_ssf : 0;
+    if (oparams->mech_ssf > allowed_ssf ||
+        (oparams->mech_ssf && props->maxbufsize == 0)) {
+        text->utils->seterror(text->utils->conn, 0,
+                              "GSS-SPNEGO context has a security layer "
+                              "(SSF %d), but one with an SSF over %d is "
+                              "forbidden",
+                              oparams->mech_ssf,
+                              props->maxbufsize ? allowed_ssf : 0);
+        return SASL_TOOWEAK;
+    }
+
+    maxbufsize = (props->maxbufsize > 0xFFFFFF) ? 0xFFFFFF : props->maxbufsize;
+
     if (oparams->mech_ssf) {
+        /* GSS-SPNEGO doesn't exchange buffer sizes, so assume the peer
+           accepts packets as large as we do, and leave room for the
+           wrapping */
+        oparams->maxoutbuf = maxbufsize;
         ret = gssapi_wrap_sizes(text, oparams);
         if (ret != SASL_OK) {
             return ret;
@@ -827,9 +866,7 @@ static int gssapi_spnego_ssf(context_t *text,
     text->state = SASL_GSSAPI_STATE_AUTHENTICATED;
 
     /* used by layers */
-    _plug_decode_init(&text->decode_context, text->utils,
-		      (props->maxbufsize > 0xFFFFFF) ? 0xFFFFFF :
-                      props->maxbufsize);
+    _plug_decode_init(&text->decode_context, text->utils, maxbufsize);
 
     return SASL_OK;
 }
@@ -1274,7 +1311,7 @@ gssapi_server_mech_authneg(context_t *text,
 
     if ((params->props.security_flags & SASL_SEC_NONSTD_CBIND) && params->cbinding != NULL) {
         cb.application_data.length = params->cbinding->len;
-        cb.application_data.value = params->cbinding->data;
+        cb.application_data.value = (void *) params->cbinding->data;
         bindings = &cb;
     }
 
@@ -1522,7 +1559,8 @@ gssapi_server_mech_authneg(context_t *text,
 	text->state = SASL_GSSAPI_STATE_AUTHENTICATED;
 	ret = SASL_OK;
     } else if (text->mech_type && text->mech_type == &gss_spnego_oid) {
-        ret = gssapi_spnego_ssf(text, &params->props, oparams);
+        ret = gssapi_spnego_ssf(text, &params->props, params->external_ssf,
+                                oparams);
     } else {
 	/* Switch to ssf negotiation */
 	text->state = SASL_GSSAPI_STATE_SSFCAP;
@@ -2158,37 +2196,117 @@ static int gssapi_client_mech_step(void *conn_context,
 	}
 	    
 	if (text->server_name == GSS_C_NO_NAME) { /* only once */
-	    if (params->serverFQDN == NULL
-		|| strlen(params->serverFQDN) == 0) {
-		SETERROR(text->utils, "GSSAPI Failure: no serverFQDN");
-		sasl_gss_free_context_contents(text);
-		return SASL_FAIL;
+	    const char *target = NULL;
+
+	    params->utils->getopt(params->utils->getopt_context, "GSSAPI",
+				  "gssapi_target_principal", &target, NULL);
+
+	    if (target && *target) {
+		/* an explicit Kerberos principal, such as imap/host@REALM */
+		name_token.length = strlen(target);
+		name_token.value = (void *) target;
+
+		GSS_LOCK_MUTEX_CTX(params->utils, text);
+		maj_stat = gss_import_name (&min_stat,
+					    &name_token,
+					    &gss_krb5_nt_principal_oid,
+					    &text->server_name);
+		GSS_UNLOCK_MUTEX_CTX(params->utils, text);
+
+		name_token.value = NULL;
 	    }
-	    name_token.length = strlen(params->service) + 1 + strlen(params->serverFQDN);
-	    name_token.value = (char *)params->utils->malloc((name_token.length + 1) * sizeof(char));
-	    if (name_token.value == NULL) {
-		sasl_gss_free_context_contents(text);
-		return SASL_NOMEM;
+	    else {
+		if (params->serverFQDN == NULL
+		    || strlen(params->serverFQDN) == 0) {
+		    SETERROR(text->utils, "GSSAPI Failure: no serverFQDN");
+		    sasl_gss_free_context_contents(text);
+		    return SASL_FAIL;
+		}
+		name_token.length = strlen(params->service) + 1 + strlen(params->serverFQDN);
+		name_token.value = (char *)params->utils->malloc((name_token.length + 1) * sizeof(char));
+		if (name_token.value == NULL) {
+		    sasl_gss_free_context_contents(text);
+		    return SASL_NOMEM;
+		}
+
+		sprintf(name_token.value,"%s@%s", params->service, params->serverFQDN);
+
+		GSS_LOCK_MUTEX_CTX(params->utils, text);
+		maj_stat = gss_import_name (&min_stat,
+					    &name_token,
+					    GSS_C_NT_HOSTBASED_SERVICE,
+					    &text->server_name);
+		GSS_UNLOCK_MUTEX_CTX(params->utils, text);
+
+		params->utils->free(name_token.value);
+		name_token.value = NULL;
 	    }
 
-	    sprintf(name_token.value,"%s@%s", params->service, params->serverFQDN);
-
-	    GSS_LOCK_MUTEX_CTX(params->utils, text);
-	    maj_stat = gss_import_name (&min_stat,
-					&name_token,
-					GSS_C_NT_HOSTBASED_SERVICE,
-					&text->server_name);
-	    GSS_UNLOCK_MUTEX_CTX(params->utils, text);
-
-	    params->utils->free(name_token.value);
-	    name_token.value = NULL;
-	    
 	    if (GSS_ERROR(maj_stat)) {
 		sasl_gss_seterror(text->utils, maj_stat, min_stat);
 		sasl_gss_free_context_contents(text);
 		return SASL_FAIL;
 	    }
 	}
+
+	if (client_creds == GSS_C_NO_CREDENTIAL &&
+	    text->client_creds == GSS_C_NO_CREDENTIAL) { /* only once */
+	    const char *principal = NULL;
+
+	    params->utils->getopt(params->utils->getopt_context, "GSSAPI",
+				  "gssapi_client_principal", &principal, NULL);
+
+	    if (principal && *principal) {
+		/* use this principal's credentials rather than the default */
+		gss_name_t client_name = GSS_C_NO_NAME;
+		gss_OID_set_desc mechs = { 0 };
+		gss_OID_set desired_mechs = GSS_C_NO_OID_SET;
+
+		name_token.length = strlen(principal);
+		name_token.value = (void *) principal;
+
+		GSS_LOCK_MUTEX_CTX(params->utils, text);
+		maj_stat = gss_import_name (&min_stat,
+					    &name_token,
+#ifdef HAVE_GSS_C_NT_USER_NAME
+					    GSS_C_NT_USER_NAME,
+#else
+					    GSS_C_NULL_OID,
+#endif
+					    &client_name);
+		GSS_UNLOCK_MUTEX_CTX(params->utils, text);
+
+		name_token.value = NULL;
+
+		if (GSS_ERROR(maj_stat)) {
+		    sasl_gss_seterror(text->utils, maj_stat, min_stat);
+		    sasl_gss_free_context_contents(text);
+		    return SASL_FAIL;
+		}
+
+		if (text->mech_type != GSS_C_NO_OID) {
+		    mechs.count = 1;
+		    mechs.elements = text->mech_type;
+		    desired_mechs = &mechs;
+		}
+
+		GSS_LOCK_MUTEX_CTX(params->utils, text);
+		maj_stat = gss_acquire_cred(&min_stat, client_name,
+					    GSS_C_INDEFINITE, desired_mechs,
+					    GSS_C_INITIATE,
+					    &text->client_creds, NULL, NULL);
+		(void) gss_release_name(&min_stat, &client_name);
+		GSS_UNLOCK_MUTEX_CTX(params->utils, text);
+
+		if (GSS_ERROR(maj_stat)) {
+		    sasl_gss_seterror(text->utils, maj_stat, min_stat);
+		    sasl_gss_free_context_contents(text);
+		    return SASL_FAIL;
+		}
+	    }
+	}
+	if (client_creds == GSS_C_NO_CREDENTIAL)
+	    client_creds = text->client_creds;
 	    
 	if (serverinlen == 0)
 	    input_token = GSS_C_NO_BUFFER;
@@ -2226,6 +2344,7 @@ static int gssapi_client_mech_step(void *conn_context,
 		/* We want to try for privacy */
 		req_flags |= GSS_C_CONF_FLAG;
 	    }
+	}
 #ifdef HAVE_GSS_KRB5_CRED_NO_CI_FLAGS_X
         /* The krb5 mechanism automatically adds INTEG and CONF flags even when
          * not specified, this has the effect of rendering explicit requests
@@ -2234,8 +2353,14 @@ static int gssapi_client_mech_step(void *conn_context,
          * possible to unset these flags as Windows machines refuse to allow
          * two layers (say TLS and GSSAPI) to both provide these services.
          * So if we do not suppress these flags a SASL/GSS-SPNEGO negotiation
-         * over, say, LDAPS will fail against Windows Servers */
-	} else if (params->props.max_ssf <= 1) {
+         * over, say, LDAPS will fail against Windows Servers.
+         *
+         * GSS-SPNEGO takes its security layer from these flags, so suppress
+         * them whenever we don't want confidentiality; GSSAPI negotiates its
+         * layer separately. */
+	if (!(req_flags & GSS_C_CONF_FLAG) &&
+	    ((text->mech_type && text->mech_type == &gss_spnego_oid) ||
+	     params->props.max_ssf <= 1)) {
             gss_buffer_desc empty_buffer = GSS_C_EMPTY_BUFFER;
             if (client_creds == GSS_C_NO_CREDENTIAL) {
                 gss_OID_set_desc mechs = { 0 };
@@ -2263,13 +2388,17 @@ static int gssapi_client_mech_step(void *conn_context,
             maj_stat = gss_set_cred_option(&min_stat, &client_creds,
                                            (gss_OID)GSS_KRB5_CRED_NO_CI_FLAGS_X,
                                             &empty_buffer);
-            if (GSS_ERROR(maj_stat)) {
+            /* The option is krb5's.  When SPNEGO can only use another
+             * mechanism, such as NTLM, it's unavailable, and that
+             * mechanism honors req_flags without it. */
+            if (GSS_ROUTINE_ERROR(maj_stat) != GSS_S_UNAVAILABLE &&
+                GSS_ERROR(maj_stat)) {
                 sasl_gss_seterror(text->utils, maj_stat, min_stat);
                 sasl_gss_free_context_contents(text);
                 return SASL_FAIL;
             }
-#endif
         }
+#endif
 
 
 #ifdef GSS_USE_CCACHE_STORE
@@ -2282,7 +2411,7 @@ static int gssapi_client_mech_step(void *conn_context,
 
 	if ((params->props.security_flags & SASL_SEC_NONSTD_CBIND) && params->cbinding != NULL) {
             cb.application_data.length = params->cbinding->len;
-            cb.application_data.value = params->cbinding->data;
+            cb.application_data.value = (void *) params->cbinding->data;
             bindings = &cb;
         }
 
@@ -2437,7 +2566,8 @@ static int gssapi_client_mech_step(void *conn_context,
 		return SASL_OK;
 	    } else if (text->mech_type && text->mech_type == &gss_spnego_oid) {
 		oparams->doneflag = 1;
-                return gssapi_spnego_ssf(text, &params->props, oparams);
+                return gssapi_spnego_ssf(text, &params->props,
+                                         params->external_ssf, oparams);
             }
 
 	    /* Switch to ssf negotiation */

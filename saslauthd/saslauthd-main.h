@@ -42,8 +42,8 @@
  *
  ****************************************************************************/
 
-#ifndef _SASLAUTHDMAIN_H
-#define _SASLAUTHDMAIN_H
+#ifndef SASLAUTHD_MAIN_H
+#define SASLAUTHD_MAIN_H
 
 #include <config.h>
 
@@ -82,7 +82,7 @@
 #define DOOR_FILE		"/mux"              
 
 /* login, pw, service, realm buffer size */
-#define MAX_REQ_LEN		256     
+#define MAX_REQ_LEN		1024     
 
 /* socket backlog when supported */
 #define SOCKET_BACKLOG  	32
@@ -107,4 +107,4 @@ extern void	ipc_init();
 extern void	ipc_loop();
 extern void	ipc_cleanup();
 
-#endif  /* _SASLAUTHDMAIN_H */
+#endif  /* SASLAUTHD_MAIN_H */

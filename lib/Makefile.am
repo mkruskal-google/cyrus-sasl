@@ -87,7 +87,7 @@ libsasl2_la_LDFLAGS += -Wl,--version-script=$(srcdir)/libsasl2.map
 endif
 
 
-libsasl2_la_LIBADD = $(SASL_DL_LIB) $(LIB_SOCKET) $(LIB_DOOR) $(PLUGIN_COMMON_OBJS) -lcrypto
+libsasl2_la_LIBADD = $(SASL_DL_LIB) $(LIB_SOCKET) $(LIB_DOOR) $(PLUGIN_COMMON_OBJS) $(top_builddir)/common/libsasl_crypto.la $(CRYPTO_LIBS)
 if BUILD_LIBOBJ
 libsasl2_la_LIBADD += libobj.la
 endif
@@ -102,14 +102,26 @@ else
 install-exec-hook:
 endif
 
-libsasl2.a: libsasl2.la $(SASL_STATIC_OBJS)
+# Without a shared library, libtool links libsasl2.la statically, so it
+# must name the built-in plugins' libraries.  With one, it links the shared
+# library, which doesn't need them; pkg-config --static names them for
+# static links.
+if SASL_SHARED
+SASL_LA_STATIC_DEPS = no
+else
+SASL_LA_STATIC_DEPS = yes
+endif
+
+libsasl2.a: libsasl2.la $(SASL_STATIC_LTOBJS)
 	@echo adding static plugins and dependencies
 	@# Add the static plugins to the archive libtool built and installs;
-	@# $@ itself is replaced by a link to it below.
+	@# $@ itself is replaced by a link to it below.  Compiling a .lo
+	@# leaves the object for the static library as the .o.
 	$(AR) cru .libs/$@ $(SASL_STATIC_OBJS)
 	$(RANLIB) .libs/$@
 	@# Include configured dependencies before plugin .la files exist.
-	@for i in ./libsasl2.la ../common/libplugin_common.la ../sasldb/libsasldb.la ../plugins/lib*.la; do \
+	@test "$(SASL_LA_STATIC_DEPS)" = yes || exit 0; \
+	for i in ./libsasl2.la ../common/libplugin_common.la ../sasldb/libsasldb.la ../plugins/lib*.la; do \
 	if test ! -f $$i; then continue; fi; . $$i; \
 	for j in $$dependency_libs $(SASL_STATIC_LIBS) foo; do \
 	case $$j in foo) ;; \

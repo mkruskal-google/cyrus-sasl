@@ -55,6 +55,10 @@
 /* Our package */
 #define PACKAGE "cyrus-sasl"
 
+#ifndef SASL_NO_OPENSSL
+#define HAVE_OPENSSL 1
+#endif
+
 /* Our version */
 #define VERSION "2.1.28"
 
@@ -79,9 +83,9 @@ typedef int		    intptr_t;
 #endif
 
 /* Registry key that contains the locations of the plugins */
-#define SASL_ROOT_KEY _T("SOFTWARE\\Carnegie Mellon\\Project Cyrus\\SASL Library")
-#define SASL_PLUGIN_PATH_ATTR _T("SearchPath")
-#define SASL_CONF_PATH_ATTR _T("ConfFile")
+#define SASL_ROOT_KEY "SOFTWARE\\Carnegie Mellon\\Project Cyrus\\SASL Library"
+#define SASL_PLUGIN_PATH_ATTR "SearchPath"
+#define SASL_CONF_PATH_ATTR "ConfFile"
 
 /* : This should probably be replaced with a call to a function
    : that gets the proper value from Registry */
@@ -152,9 +156,6 @@ typedef int socklen_t;
 #endif
 
 #if defined(_MSC_VER) && (_MSC_VER >= 1300)
-/* The following two defines will prevent our own definitions below */
-#define HAVE_GETADDRINFO
-#define HAVE_GETNAMEINFO
 #define HAVE_STRUCT_SOCKADDR_STORAGE
 /* Unless _WIN32_WINNT > 0x0500, Ws2tcpip.h will try to find OS provided
    getaddrinfo at runtime. It will fallback to Microsoft emulation,
@@ -176,20 +177,6 @@ struct sockaddr_storage {
 #ifndef AF_INET6
 /* Define it to something that should never appear */
 #define	AF_INET6	AF_MAX
-#endif
-
-#ifndef HAVE_GETADDRINFO
-#define	getaddrinfo	sasl_getaddrinfo
-#define	freeaddrinfo	sasl_freeaddrinfo
-#define	gai_strerror	sasl_gai_strerror
-#endif
-
-#ifndef HAVE_GETNAMEINFO
-#define	getnameinfo	sasl_getnameinfo
-#endif
-
-#if !defined(HAVE_GETNAMEINFO) || !defined(HAVE_GETADDRINFO)
-#include "gai.h"
 #endif
 
 #ifndef AI_NUMERICHOST   /* support glibc 2.0.x */

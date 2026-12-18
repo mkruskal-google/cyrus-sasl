@@ -51,7 +51,9 @@
 #include "../sasldb/sasldb.h"
 
 static int
-vf(void)
+vf(void *context __attribute__((unused)),
+   const char *file __attribute__((unused)),
+   sasl_verify_type_t type __attribute__((unused)))
 {
     /* always say ok */ 
     return SASL_OK;
@@ -59,11 +61,11 @@ vf(void)
 
 static int lame_getcallback(sasl_conn_t *conn __attribute__((unused)),
 			    unsigned long callbackid,
-			    int (**pproc)(),
+			    sasl_callback_ft *pproc,
 			    void **pcontext)
 {
     if(callbackid == SASL_CB_VERIFYFILE) {
-	*pproc = vf;
+	*pproc = SASL_CB_PROC(&vf);
 	*pcontext = NULL;
 	return SASL_OK;
     }
@@ -87,6 +89,61 @@ static void lame_seterror(sasl_conn_t *conn __attribute__((unused)),
     return;
 }
 
+static int lame_get_registry_value(void *context __attribute__((unused)),
+                                   const char *attrname,
+                                   char **value,
+                                   const char *def_value)
+{
+    const char *path = NULL;
+
+    if (attrname == NULL || value == NULL) {
+        return SASL_BADPARAM;
+    }
+
+    if (getuid() == geteuid() && getgid() == getegid()) {
+        path = getenv(attrname);
+    }
+    if (path == NULL) {
+        path = def_value;
+    }
+    if (path == NULL) {
+        *value = NULL;
+        return SASL_OK;
+    }
+
+    *value = strdup(path);
+    if (*value == NULL) {
+        return SASL_NOMEM;
+    }
+
+    return SASL_OK;
+}
+
+static void lame_free_registry_value(void *value)
+{
+    free(value);
+}
+
+static void *lame_malloc(size_t size)
+{
+    return malloc(size);
+}
+
+static void *lame_calloc(size_t nmemb, size_t size)
+{
+    return calloc(nmemb, size);
+}
+
+static void *lame_realloc(void *ptr, size_t size)
+{
+    return realloc(ptr, size);
+}
+
+static void lame_free(void *ptr)
+{
+    free(ptr);
+}
+
 /* FUNCTION: init_lame_utils */
 /* This sets up a very minimal sasl_utils_t for use only with the
  * database functions */
@@ -94,14 +151,16 @@ static void init_lame_utils(sasl_utils_t *utils)
 {
     memset(utils, 0, sizeof(sasl_utils_t));
 
-    utils->malloc=(sasl_malloc_t *)malloc;
-    utils->calloc=(sasl_calloc_t *)calloc;
-    utils->realloc=(sasl_realloc_t *)realloc;
-    utils->free=(sasl_free_t *)free;
+    utils->malloc=lame_malloc;
+    utils->calloc=lame_calloc;
+    utils->realloc=lame_realloc;
+    utils->free=lame_free;
 
     utils->getcallback=lame_getcallback;
     utils->log=lame_log;
     utils->seterror=lame_seterror;
+    utils->get_registry_value=lame_get_registry_value;
+    utils->free_registry_value=lame_free_registry_value;
 
     return;
 }

@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 
 import argparse
 import base64
@@ -63,6 +63,32 @@ def missing_plain_prereqs(testdir):
     """ Return why the SASLDB PLAIN tests can't run, or None if they can """
     if not os.access(saslpasswd2_path(testdir), os.X_OK):
         return 'utils/saslpasswd2 not built (configure without a sasldb backend)'
+    return None
+
+
+def saslauthd_path(testdir, prog):
+    return os.path.join(testdir, '../../saslauthd', prog)
+
+
+def missing_saslauthd_prereqs(testdir):
+    """ Return why the saslauthd tests can't run, or None if they can """
+    if not os.access(saslauthd_path(testdir, 'saslauthd'), os.X_OK):
+        return 'saslauthd not built (configure --without-saslauthd)'
+    return None
+
+
+def missing_saslauthd_sasldb_prereqs(testdir):
+    """ Return why the saslauthd sasldb tests can't run, or None if they can """
+    reason = missing_plain_prereqs(testdir)
+    if reason:
+        return reason
+    saslauthd = saslauthd_path(testdir, 'saslauthd')
+    if not os.access(saslauthd, os.X_OK):
+        return 'saslauthd not built (configure --without-saslauthd)'
+    out = subprocess.run([saslauthd, '-v'], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, timeout=5).stdout
+    if b'sasldb' not in out.split(b'authentication mechanisms:')[-1].split():
+        return 'saslauthd built without sasldb (configure --enable-auth-sasldb)'
     return None
 
 
@@ -178,6 +204,16 @@ def setup_kdc(testdir, env):
         "ktadd -k {} user".format(keytab)
         ], stdout=log, stderr=log, env=kenv, timeout=5)
     env['KRB5_CLIENT_KTNAME'] = keytab
+
+    # A client keytab whose first entry is unusable: its key is stale.
+    # Without gssapi_client_principal, the client picks that entry.
+    keytab = os.path.join(testdir, "multi.keytab")
+    for query in ("addprinc -randkey stale",
+                  "ktadd -k {} stale".format(keytab),
+                  "cpw -randkey stale",
+                  "ktadd -k {} -norandkey user".format(keytab)):
+        subprocess.check_call(["kadmin.local", "-q", query],
+                              stdout=log, stderr=log, env=kenv, timeout=5)
 
     # Add a service and genrate a keytab
     keytab = os.path.join(testdir, "test.keytab")
@@ -385,6 +421,71 @@ def gssapi_channel_binding_mismatch_test(kenv):
         srv.stdout.read().decode('utf-8').strip()))
     return 1
 
+def gssapi_exchange(srv_args, cli_args, env):
+    """ Run t_gssapi_srv and t_gssapi_cli; raise if either fails """
+    srv = subprocess.Popen(["../tests/t_gssapi_srv"] + srv_args,
+                           stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, env=env)
+    srv.stdout.readline() # Wait for srv to say it is ready
+    cli = subprocess.Popen(["../tests/t_gssapi_cli"] + cli_args,
+                           stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, env=env)
+    try:
+        cli.wait(timeout=10)
+        if cli.returncode != 0:
+            # the server would wait for a client that never connects
+            srv.kill()
+        srv.wait(timeout=10)
+    except Exception as e:
+        print("Failed on {}".format(e));
+        cli.kill()
+        srv.kill()
+    if cli.returncode != 0 or srv.returncode != 0:
+        raise Exception("CLI ({}): {} --> SRV ({}): {}".format(
+            cli.returncode, cli.stderr.read().decode('utf-8'),
+            srv.returncode, srv.stderr.read().decode('utf-8')))
+    return "CLI({}) SRV({})".format(
+        cli.stdout.read().decode('utf-8').strip(),
+        srv.stdout.read().decode('utf-8').strip())
+
+def gssapi_expect(srv_args, cli_args, env, succeed):
+    """ Return 0 if the exchange succeeds or fails as expected """
+    try:
+        out = gssapi_exchange(srv_args, cli_args, env)
+    except Exception as e:
+        print("{}: {}".format("FAIL" if succeed else "PASS", e))
+        return 1 if succeed else 0
+    if succeed:
+        print("PASS: {}".format(out))
+        return 0
+    print("FAIL: This test should fail [{}]".format(out))
+    return 1
+
+def multi_keytab_env(kenv):
+    """ The stale-first client keytab, with an empty credential cache """
+    env = dict(kenv)
+    env['KRB5_CLIENT_KTNAME'] = os.path.join(
+        os.path.dirname(kenv['KRB5_CLIENT_KTNAME']), "multi.keytab")
+    env['KRB5CCNAME'] = "MEMORY:"
+    return env
+
+def gssapi_default_client_principal_test(kenv):
+    return gssapi_expect([], [], multi_keytab_env(kenv), False)
+
+def gssapi_client_principal_test(kenv):
+    return gssapi_expect([], ["-C", "user@REALM.TEST"],
+                         multi_keytab_env(kenv), True)
+
+def gssapi_default_target_test(kenv):
+    return gssapi_expect(["-p", "test@random.realm.test"],
+                         ["-h", "nowhere.realm.test"], kenv, False)
+
+def gssapi_target_principal_test(kenv):
+    return gssapi_expect(["-p", "test@random.realm.test"],
+                         ["-h", "nowhere.realm.test",
+                          "-T", "test/random.realm.test@REALM.TEST"],
+                         kenv, True)
+
 def gss_spnego_basic_test(kenv):
     try:
         srv = subprocess.Popen(["../tests/t_gssapi_srv", "-N"],
@@ -459,6 +560,11 @@ def gssapi_tests(testdir):
     err += run_test('GSSAPI CHANNEL BINDING', gssapi_channel_binding_test, kenv)
     err += run_test('GSSAPI CHANNEL BINDING MISMTACH',
                     gssapi_channel_binding_mismatch_test, kenv)
+    err += run_test('GSSAPI DEFAULT CLIENT PRINCIPAL',
+                    gssapi_default_client_principal_test, kenv)
+    err += run_test('GSSAPI CLIENT PRINCIPAL', gssapi_client_principal_test, kenv)
+    err += run_test('GSSAPI DEFAULT TARGET', gssapi_default_target_test, kenv)
+    err += run_test('GSSAPI TARGET PRINCIPAL', gssapi_target_principal_test, kenv)
     err += run_test('GSS-SPNEGO BASIC', gss_spnego_basic_test, kenv)
     err += run_test('GSS-SPNEGO 0 MAXSSF', gss_spnego_zeromaxssf_test, kenv)
 
@@ -471,16 +577,21 @@ def setup_plain(testdir):
 
     # libsasl reads the plugin directory from SASL_PLUGINDIR (see
     # SASL_PLUGIN_PATH_ATTR in configure.ac).
+    # No socket_wrapper here, so use a real loopback address: only Linux
+    # answers on 127.0.0.9.
     sasldbenv = {'SASL_PLUGINDIR': os.path.join(testdir, '../../plugins/.libs'),
-                 'LD_LIBRARY_PATH' : os.path.join(testdir, '../../lib/.libs')}
+                 'LD_LIBRARY_PATH' : os.path.join(testdir, '../../lib/.libs'),
+                 'T_ADDR': '127.0.0.1'}
     sasldbenv.update(sanitizer_env())
 
     passwdprog = saslpasswd2_path(testdir)
 
     echo = subprocess.Popen(('echo', '1234567'), stdout=subprocess.PIPE)
+    # Options before the user name: BSD getopt() stops at the first
+    # non-option argument.
     subprocess.check_call([
-        passwdprog, "-f", sasldbfile, "-c", "test",
-        "-u", "host.realm.test", "-p"
+        passwdprog, "-f", sasldbfile, "-c", "-u", "host.realm.test", "-p",
+        "test"
         ], stdin=echo.stdout, env=sasldbenv, timeout=5)
 
     return (sasldbfile, sasldbenv)
@@ -558,6 +669,131 @@ def plain_tests(testdir):
 
     return err
 
+def saslauthd_uses_doors(testdir):
+    """ Whether saslauthd was built with the doors IPC (Solaris) """
+    with open(os.path.join(testdir, '../../config.h')) as f:
+        return any(line.startswith('#define USE_DOORS') for line in f)
+
+
+def saslauthd_foreground_exit_test(testdir):
+    """ saslauthd -d must stop its workers, and only them, on exit """
+    rundir = os.path.join(testdir, 'saslauthd-fg')
+    os.makedirs(rundir)
+    log = os.path.join(rundir, 'log')
+    # With doors, the door library runs threads, not prefork workers.
+    doors = saslauthd_uses_doors(testdir)
+    nworkers = 0 if doors else 2
+    if doors:
+        # Wait for the door to be attached.
+        ready = "grep -q 'door on:' \"$3\""
+    else:
+        # Wait for both workers: saslauthd listens on mux before it forks.
+        ready = "[ \"$(grep -c 'forked child:' \"$3\")\" -ge 2 ]"
+    # The shell stands in for whatever started saslauthd: it shares
+    # saslauthd's process group, and must survive saslauthd's exit.
+    script = """
+        "$1" -a getpwent -m "$2" -d -n 3 2>"$3" &
+        pid=$!
+        i=0
+        until READY || [ $i -ge 100 ]; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+        kill -TERM $pid
+        wait $pid
+        echo "SURVIVED $?"
+    """.replace('READY', ready)
+    sh = subprocess.run(['sh', '-c', script, 'sh',
+                         saslauthd_path(testdir, 'saslauthd'), rundir, log],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        start_new_session=True, timeout=30)
+    out = sh.stdout.decode('utf-8').strip()
+    if 'SURVIVED' not in out:
+        print("FAIL: saslauthd's exit killed its caller ({})".format(
+            sh.returncode))
+        return 1
+
+    with open(log) as f:
+        workers = [int(line.split()[-1]) for line in f
+                   if 'forked child:' in line]
+    if len(workers) != nworkers:
+        print("FAIL: expected {} forked workers, log shows {}".format(
+            nworkers, workers))
+        return 1
+    for _ in range(50):
+        alive = []
+        for pid in workers:
+            try:
+                os.kill(pid, 0)
+                alive.append(pid)
+            except ProcessLookupError:
+                pass
+        if not alive:
+            break
+        time.sleep(0.1)
+    if alive:
+        print("FAIL: workers still running: {}".format(alive))
+        for pid in alive:
+            os.kill(pid, signal.SIGKILL)
+        return 1
+
+    print("PASS: {}, workers {} stopped".format(out, workers))
+    return 0
+
+def saslauthd_tests(testdir):
+    return run_test('SASLAUTHD FOREGROUND EXIT',
+                    saslauthd_foreground_exit_test, testdir)
+
+
+def saslauthd_sasldb_tests(testdir):
+    """ saslauthd -a sasldb, against the SASLDB PLAIN database """
+    sasldbfile, env = setup_plain(testdir)
+    env = dict(env)
+    env['SASL_DBNAME'] = sasldbfile
+    rundir = os.path.join(testdir, 'saslauthd')
+    os.makedirs(rundir)
+    mux = os.path.join(rundir, 'mux')
+
+    srv = subprocess.Popen([saslauthd_path(testdir, 'saslauthd'),
+                            '-a', 'sasldb', '-m', rundir, '-d', '-n', '0'],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, env=env,
+                           start_new_session=True)
+    for _ in range(50):
+        if os.path.exists(mux) or srv.poll() is not None:
+            break
+        time.sleep(0.1)
+
+    def check(password, expect):
+        if srv.poll() is not None:
+            print("FAIL: saslauthd exited ({}): {}".format(
+                srv.returncode, srv.stderr.read().decode('utf-8')))
+            return 1
+        cli = subprocess.run([saslauthd_path(testdir, 'testsaslauthd'),
+                              '-u', 'test', '-r', 'host.realm.test',
+                              '-p', password, '-f', mux],
+                             stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, env=env, timeout=10)
+        out = cli.stdout.decode('utf-8').strip()
+        if expect not in out:
+            print("FAIL: expected {}, got: {}".format(expect, out))
+            return 1
+        print("PASS: {}".format(out))
+        return 0
+
+    err = 0
+    try:
+        err += run_test('SASLAUTHD SASLDB', check, '1234567', 'OK')
+        err += run_test('SASLAUTHD SASLDB PASSWORD MISMATCH', check,
+                        'wrong', 'NO')
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+    return err
+
 if __name__ == "__main__":
 
     P = argparse.ArgumentParser(description='Cyrus SASL Tests')
@@ -577,6 +813,9 @@ if __name__ == "__main__":
     err = 0
     skipped = 0
     groups = (('SASLDB PLAIN', missing_plain_prereqs(T), plain_tests),
+              ('SASLAUTHD', missing_saslauthd_prereqs(T), saslauthd_tests),
+              ('SASLAUTHD SASLDB', missing_saslauthd_sasldb_prereqs(T),
+               saslauthd_sasldb_tests),
               ('GSSAPI', missing_gssapi_prereqs(), gssapi_tests))
     for name, missing, run in groups:
         if missing:

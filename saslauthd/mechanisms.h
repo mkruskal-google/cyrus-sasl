@@ -25,15 +25,15 @@
  * DAMAGE.
  * END COPYRIGHT */
 
-#ifndef _MECHANISMS_H
-#define _MECHANISMS_H
+#ifndef SASLAUTHD_MECHANISMS_H
+#define SASLAUTHD_MECHANISMS_H
 
 #include <config.h>
 
 /* PUBLIC DEPENDENCIES */
 /* Authentication mechanism dispatch table definition */
 typedef struct {
-    char *name;				/* name of the mechanism */
+    const char *name;			/* name of the mechanism */
     int (*initialize)(void);		/* initialization function */
     char *(*authenticate)(const char *, const char *,
 			  const char *, const char *,
@@ -95,4 +95,4 @@ extern authmech_t *authmech;		/* auth mech daemon is using */
 # endif
 #endif
 
-#endif  /* _MECHANISMS_H */
+#endif  /* SASLAUTHD_MECHANISMS_H */

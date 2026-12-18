@@ -122,6 +122,7 @@
  * declarations/protos
  *****************************************/
 static void	show_version();
+static void	report_startup_failure(int);
 static void	show_usage();
 
 /****************************************
@@ -146,6 +147,8 @@ static int 	pid_file_lock_fd; 		/* Descriptor to the open pid lock file  */
 static char	*pid_file;		/* Pid file name                         */
 static char	*pid_file_lock;		/* Pid lock file name                    */
 static int       startup_pipe[2] = { -1, -1 };
+static pid_t	*workers;		/* Prefork worker pids                   */
+static int	num_workers;		/* Number of entries in workers          */
 
 int main(int argc, char **argv) {
 	int		option;
@@ -159,6 +162,9 @@ int main(int argc, char **argv) {
 	logger(L_INFO, L_FUNC, "starting %s", argv[0]);
 
 	SET_AUTH_PARAMETERS(argc, argv);
+
+	/* detach_tty() replaces this with the daemon's pid */
+	master_pid = getpid();
 
 	g_argc = argc;
 	g_argv = argv;
@@ -246,7 +252,7 @@ int main(int argc, char **argv) {
 	}
 
 	if (run_path == NULL)
-    		run_path = PATH_SASLAUTHD_RUNDIR;
+		set_run_path(PATH_SASLAUTHD_RUNDIR);
 
     	if (auth_mech_name == NULL) {
 		logger(L_ERR, L_FUNC, "no authentication mechanism specified");
@@ -358,9 +364,16 @@ int main(int argc, char **argv) {
         	if (flags & VERBOSE)
                 	logger(L_DEBUG, L_FUNC, "using process model");
 
+		workers = calloc(num_procs, sizeof(pid_t));
+
         	for (x = 1; x < num_procs; x++) {
-			if (have_baby() != 0)
-				continue;		/* parent */
+			pid_t pid = have_baby();
+
+			if (pid != 0) {			/* parent */
+				if (workers)
+					workers[num_workers++] = pid;
+				continue;
+			}
 
                 	break;				/* child  */
         	}
@@ -445,6 +458,18 @@ char *do_auth(const char *_login, const char *password, const char *service, con
 	response = strdup("NO internal mechanism failure");
 
 	return response;
+}
+
+
+/*************************************************************
+ * Tell the parent, waiting in detach_tty(), that startup failed.
+ * If the write fails too, the parent reads EOF when we exit, and
+ * treats that as a failure as well.
+ **************************************************************/
+static void report_startup_failure(int result) {
+	if (write(startup_pipe[1], &result, sizeof(result)) != sizeof(result)) {
+		/* nothing more we can do */
+	}
 }
 
 
@@ -666,7 +691,8 @@ void detach_tty() {
 	    int exit_code;
 	    
 	    /* Parent, wait for child */
-	    if(read(startup_pipe[0], &exit_code, sizeof(exit_code)) == -1) {
+	    /* A child that dies without reporting leaves us EOF: a failure. */
+	    if(read(startup_pipe[0], &exit_code, sizeof(exit_code)) != sizeof(exit_code)) {
 		logger(L_ERR, L_FUNC,
 		       "Cannot start saslauthd");
 		logger(L_ERR, L_FUNC,
@@ -701,7 +727,7 @@ void detach_tty() {
 		   strerror(rc));
 	    
 	    /* Tell our parent that we failed. */
-	    write(startup_pipe[1], &exit_result, sizeof(exit_result));
+	    report_startup_failure(exit_result);
 	    
 	    exit(1);
 	}
@@ -714,7 +740,7 @@ void detach_tty() {
 		   strerror(rc));
 	    
 	    /* Tell our parent that we failed. */
-	    write(startup_pipe[1], &exit_result, sizeof(exit_result));
+	    report_startup_failure(exit_result);
 	    
 	    exit(1);
 	}
@@ -742,7 +768,7 @@ void detach_tty() {
 	if (!(pid_file = malloc(strlen(run_path) + sizeof(PID_FILE) + 1))) {
 	    exit_result = 1;
 	    logger(L_ERR, L_FUNC, "could not allocate memory");
-	    write(startup_pipe[1], &exit_result, sizeof(exit_result));
+	    report_startup_failure(exit_result);
 	    exit(1);
 	}
 	
@@ -759,7 +785,7 @@ void detach_tty() {
 		   pid_file, strerror(rc));
 	    
 	    /* Tell our parent that we failed. */
-	    write(startup_pipe[1], &exit_result, sizeof(exit_result));
+	    report_startup_failure(exit_result);
 	    
 	    exit(1);
 	} else {
@@ -778,7 +804,7 @@ void detach_tty() {
 		       pid_file, strerror(rc));
 		
 		/* Tell our parent that we failed. */
-		write(startup_pipe[1], &exit_result, sizeof(exit_result));
+		report_startup_failure(exit_result);
 		
 		exit(2);
 	    } else {
@@ -795,7 +821,7 @@ void detach_tty() {
 		    logger(L_ERR, L_FUNC, "unable to set close-on-exec for pidfile");
 		    
 		    /* Tell our parent that we failed. */
-		    write(startup_pipe[1], &exit_result, sizeof(exit_result));
+		    report_startup_failure(exit_result);
 		    
 		    exit(1);
 		}
@@ -812,7 +838,7 @@ void detach_tty() {
 		    logger(L_ERR, L_FUNC, "could not write to pid file %s: %s", pid_file, strerror(rc));
 		    
 		    /* Tell our parent that we failed. */
-		    write(startup_pipe[1], &exit_result, sizeof(exit_result));
+		    report_startup_failure(exit_result);
 		    
 		    exit(1);
 		}
@@ -911,7 +937,18 @@ void server_exit(void) {
 		_exit(0);
 	}
 
-	kill(-master_pid, SIGTERM);
+	/*********************************************************
+	 * Stop the workers.  Signal our process group only if
+	 * we lead it: in the foreground, it's our caller's.
+	 **********************************************************/
+	if (getpgrp() == master_pid) {
+		kill(-master_pid, SIGTERM);
+	} else {
+		int x;
+
+		for (x = 0; x < num_workers; x++)
+			kill(workers[x], SIGTERM);
+	}
 
 	/*********************************************************
 	 * Tidy up and delete the pid_file. (close will release the lock)

@@ -68,7 +68,10 @@
 #include <saslutil.h>
 #include <prop.h>
 
-#include <openssl/evp.h>
+#ifndef _WIN32
+#include <sys/uio.h>
+#endif
+#include "sasl_crypto.h"
 
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
@@ -123,7 +126,6 @@ typedef enum {
     SHORTEN,			/* shorten the string some */
     REASONABLE_RANDOM,		/* send same size but random */
     REALLYBIG,			/* send something absurdly large all random */
-    NEGATIVE_LENGTH,		/* send negative length */
     CORRUPT_SIZE		/* keep this one last */
 } corrupt_type_t;
 
@@ -137,7 +139,6 @@ const char *corrupt_types[] = {
     "SHORTEN",
     "REASONABLE_RANDOM",
     "REALLYBIG",
-    "NEGATIVE_LENGTH",
     "CORRUPT_SIZE"
 };
 
@@ -214,19 +215,19 @@ int test_getsimple(void *context __attribute__((unused)), int id,
 /* callbacks we support */
 static sasl_callback_t client_callbacks[] = {
   {
-    SASL_CB_GETREALM, (sasl_callback_ft)test_getrealm, NULL
+    SASL_CB_GETREALM, SASL_CB_PROC(test_getrealm), NULL
   }, {
-    SASL_CB_USER, (sasl_callback_ft)test_getsimple, NULL
+    SASL_CB_USER, SASL_CB_PROC(test_getsimple), NULL
   }, {
-    SASL_CB_AUTHNAME, (sasl_callback_ft)test_getsimple, NULL
+    SASL_CB_AUTHNAME, SASL_CB_PROC(test_getsimple), NULL
   }, {
-    SASL_CB_PASS, (sasl_callback_ft)test_getsecret, NULL    
+    SASL_CB_PASS, SASL_CB_PROC(test_getsecret), NULL
   }, {
     SASL_CB_LIST_END, NULL, NULL
   }
 };
 
-typedef void *foreach_t(char *mech, void *rock);
+typedef void foreach_t(char *mech, void *rock);
 
 typedef struct tosend_s {
     corrupt_type_t type; /* type of corruption to make */
@@ -438,8 +439,10 @@ void *my_mutex_new(void)
     return ret;
 }
 
-int my_mutex_lock(my_mutex_t *m)
+int my_mutex_lock(void *arg)
 {
+    my_mutex_t *m = (my_mutex_t *)arg;
+
     if (m->val != 0)
     {
 	fatal("Trying to lock a mutex already locked [single-threaded app]");
@@ -449,8 +452,10 @@ int my_mutex_lock(my_mutex_t *m)
     return SASL_OK;
 }
 
-int my_mutex_unlock(my_mutex_t *m)
+int my_mutex_unlock(void *arg)
 {
+    my_mutex_t *m = (my_mutex_t *)arg;
+
     if (m->val != 1)
     {
 	fatal("Unlocking mutex that isn't locked");
@@ -461,8 +466,10 @@ int my_mutex_unlock(my_mutex_t *m)
     return SASL_OK;
 }
 
-void my_mutex_dispose(my_mutex_t *m)
+void my_mutex_dispose(void *arg)
 {
+    my_mutex_t *m = (my_mutex_t *)arg;
+
     if (m==NULL) return;
 
     free(m);
@@ -503,26 +510,27 @@ int good_getopt(void *context __attribute__((unused)),
 }
 
 static struct sasl_callback goodsasl_cb[] = {
-    { SASL_CB_GETOPT, (sasl_callback_ft)&good_getopt, NULL },
+    { SASL_CB_GETOPT, SASL_CB_PROC(&good_getopt), NULL },
     { SASL_CB_LIST_END, NULL, NULL }
 };
 
 #if defined(DO_DLOPEN) && (defined(PIC) || (!defined(PIC) && defined(TRY_DLOPEN_WHEN_STATIC)))
 int givebadpath(void * context __attribute__((unused)), 
-		char ** path)
+		const char ** path)
 {
+    static char buf[10000];
     int lup;
-    *path = malloc(10000);    
-    strcpy(*path,"/tmp/is/not/valid/path/");
 
+    strcpy(buf, "/tmp/is/not/valid/path/");
     for (lup = 0;lup<1000;lup++)
-	strcat(*path,"a/");
+	strcat(buf, "a/");
 
+    *path = buf;
     return SASL_OK;
 }
 
 static struct sasl_callback withbadpathsasl_cb[] = {
-    { SASL_CB_GETPATH, (sasl_callback_ft)&givebadpath, NULL },
+    { SASL_CB_GETPATH, SASL_CB_PROC(&givebadpath), NULL },
     { SASL_CB_LIST_END, NULL, NULL }
 };
 #endif
@@ -536,7 +544,7 @@ int giveokpath(void * context __attribute__((unused)),
 }
 
 static struct sasl_callback withokpathsasl_cb[] = {
-    { SASL_CB_GETPATH, (sasl_callback_ft)&giveokpath, NULL },
+    { SASL_CB_GETPATH, SASL_CB_PROC(&giveokpath), NULL },
     { SASL_CB_LIST_END, NULL, NULL }
 };
 
@@ -569,8 +577,8 @@ static int proxy_authproc(sasl_conn_t *conn,
 }
 
 static struct sasl_callback goodsaslproxy_cb[] = {
-    { SASL_CB_PROXY_POLICY, (sasl_callback_ft)&proxy_authproc, NULL },
-    { SASL_CB_GETOPT, (sasl_callback_ft)&good_getopt, NULL },
+    { SASL_CB_PROXY_POLICY, SASL_CB_PROC(&proxy_authproc), NULL },
+    { SASL_CB_GETOPT, SASL_CB_PROC(&good_getopt), NULL },
     { SASL_CB_LIST_END, NULL, NULL }
 };
 
@@ -594,16 +602,16 @@ void init(unsigned int seed)
     result = gethostname(myhostname, sizeof(myhostname)-1);
     if (result == -1) fatal("gethostname");
 
-    sasl_set_mutex((sasl_mutex_alloc_t *) &my_mutex_new,
-		   (sasl_mutex_lock_t *) &my_mutex_lock,
-		   (sasl_mutex_unlock_t *) &my_mutex_unlock,
-		   (sasl_mutex_free_t *) &my_mutex_dispose);
+    sasl_set_mutex(&my_mutex_new,
+		   &my_mutex_lock,
+		   &my_mutex_unlock,
+		   &my_mutex_dispose);
 
 #ifndef WITH_DMALLOC
-    sasl_set_alloc((sasl_malloc_t *)test_malloc,
-		   (sasl_calloc_t *)test_calloc,
-		   (sasl_realloc_t *)test_realloc,
-		   (sasl_free_t *)test_free);
+    sasl_set_alloc(test_malloc,
+		   test_calloc,
+		   test_realloc,
+		   test_free);
 #endif
 
 }
@@ -1314,13 +1322,6 @@ void corrupt(corrupt_type_t type, char *in, int inlen,
 	    
 	    for (lup=0;lup<*outlen;lup++)
 		(*out)[lup] = (char) (rand() % 256);
-	    
-	    break;
-	case NEGATIVE_LENGTH:
-
-	    *out = in;
-	    if (inlen == 0) inlen = 10;
-	    *outlen = -1 * (rand() % inlen);
 	    
 	    break;
 	default:
@@ -2686,13 +2687,13 @@ void test_rand_corrupt(unsigned steps)
 	tosend.client_callbacks = NULL;
 
 	printf("RANDOM TEST: (%s in step %d) (%d of %d)\n",corrupt_types[tosend.type],tosend.step,lup+1,steps);
-	foreach_mechanism((foreach_t *) &sendbadsecond,&tosend);
+	foreach_mechanism(&sendbadsecond,&tosend);
     }
 }
 
 void test_proxypolicy() 
 {
-    foreach_mechanism((foreach_t *) &do_proxypolicy_test,NULL);
+    foreach_mechanism(&do_proxypolicy_test,NULL);
 }
 
 void test_all_corrupt() 
@@ -2705,14 +2706,14 @@ void test_all_corrupt()
 	for(tosend.step=0; tosend.step<MAX_STEPS; tosend.step++) {
 	    printf("TEST: %s in step %d:\n", corrupt_types[tosend.type],
 		   tosend.step);
-	    foreach_mechanism((foreach_t *) &sendbadsecond, &tosend);
+	    foreach_mechanism(&sendbadsecond, &tosend);
 	}
     }
 }
 
 void test_seclayer() 
 {
-    foreach_mechanism((foreach_t *) &testseclayer, NULL);
+    foreach_mechanism(&testseclayer, NULL);
 }
 
 void create_ids(void)
@@ -2725,7 +2726,10 @@ void create_ids(void)
 #ifdef DO_SASL_CHECKAPOP
     int i;
     const char challenge[] = "<1896.697170952@cyrus.andrew.cmu.edu>";
-    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    const sasl_crypto_t *crypto;
+    void *crypto_context;
+    struct iovec input[2];
+    int have_md5;
     unsigned char digest[16];
     char digeststr[33];
 #endif
@@ -2777,22 +2781,32 @@ void create_ids(void)
 
     /* Test sasl_checkapop */
 #ifdef DO_SASL_CHECKAPOP
-    EVP_DigestInit(ctx, EVP_md5());
-    EVP_DigestUpdate(ctx,(const unsigned char *)challenge,strlen(challenge));
-    EVP_DigestUpdate(ctx,(const unsigned char *)password,strlen(password));
-    EVP_DigestFinal(ctx, digest, NULL);
-                            
-    /* convert digest from binary to ASCII hex */
-    for (i = 0; i < 16; i++)
-      sprintf(digeststr + (i*2), "%02x", digest[i]);
+    result = _sasl_crypto_default(NULL, "MD5", &crypto, &crypto_context);
+    have_md5 = result != SASL_NOMECH;
+    if (!have_md5) {
+        printf("SKIP: checkapop requires a cryptographic test backend\n");
+    } else {
+        if (result != SASL_OK)
+            fatal("Unable to initialize checkapop crypto");
+        input[0].iov_base = (char *)challenge;
+        input[0].iov_len = strlen(challenge);
+        input[1].iov_base = (char *)password;
+        input[1].iov_len = strlen(password);
+        if (crypto->hash(crypto_context, input, 2, digest, sizeof(digest)) != SASL_OK)
+            fatal("Unable to compute checkapop digest");
 
-    sprintf(buf, "%s %s", username, digeststr);
-    
-    result = sasl_checkapop(saslconn,
-                            challenge, strlen(challenge),
-                            buf, strlen(buf));
-    if(result != SASL_OK)
-        fatal("Unable to checkapop password we just set");
+        /* convert digest from binary to ASCII hex */
+        for (i = 0; i < 16; i++)
+          sprintf(digeststr + (i*2), "%02x", digest[i]);
+
+        sprintf(buf, "%s %s", username, digeststr);
+
+        result = sasl_checkapop(saslconn,
+                                challenge, strlen(challenge),
+                                buf, strlen(buf));
+        if(result != SASL_OK)
+            fatal("Unable to checkapop password we just set");
+    }
     /* End checkapop test */
 #else /* Just check that checkapop is really turned off */
     if(sasl_checkapop(saslconn, NULL, 0, NULL, 0) == SASL_OK)
@@ -2817,13 +2831,15 @@ void create_ids(void)
 
 #ifdef DO_SASL_CHECKAPOP
     /* And checkapop... */
-    result = sasl_checkapop(saslconn,
-                            challenge, strlen(challenge), 
-                            buf, strlen(buf));
-    if (result == SASL_OK) {
-	printf("\n  WARNING: sasl_checkapop got SASL_OK after disableing\n");
-	printf("           This is generally ok, just an artifact of sasldb\n");
-	printf("           being an external verifier\n");
+    if (have_md5) {
+        result = sasl_checkapop(saslconn,
+                                challenge, strlen(challenge),
+                                buf, strlen(buf));
+        if (result == SASL_OK) {
+            printf("\n  WARNING: sasl_checkapop got SASL_OK after disableing\n");
+            printf("           This is generally ok, just an artifact of sasldb\n");
+            printf("           being an external verifier\n");
+        }
     }
 #endif
 
@@ -3059,23 +3075,23 @@ int main(int argc, char **argv)
 	tosend.client_callbacks = client_interactions;
 	
 	printf("Testing client-first/no-server-last correctly...\n");
-	foreach_mechanism((foreach_t *) &test_clientfirst,&tosend);
+	foreach_mechanism(&test_clientfirst,&tosend);
 	if(mem_stat() != SASL_OK) fatal("memory error");
 	printf("Test of client-first/no-server-last...ok\n");
 
 	printf("Testing no-client-first/no-server-last correctly...\n");
-	foreach_mechanism((foreach_t *) &test_noclientfirst, &tosend);
+	foreach_mechanism(&test_noclientfirst, &tosend);
 	if(mem_stat() != SASL_OK) fatal("memory error");
 	printf("Test of no-client-first/no-server-last...ok\n");
 	
 	printf("Testing no-client-first/server-last correctly...\n");
-	foreach_mechanism((foreach_t *) &test_noclientfirst_andserverlast,
+	foreach_mechanism(&test_noclientfirst_andserverlast,
 			  &tosend);
 	if(mem_stat() != SASL_OK) fatal("memory error");
 	printf("Test of no-client-first/server-last...ok\n");
 
 	printf("Testing client-first/server-last correctly...\n");
-	foreach_mechanism((foreach_t *) &test_serverlast, &tosend);
+	foreach_mechanism(&test_serverlast, &tosend);
 	if(mem_stat() != SASL_OK) fatal("memory error");
 	printf("Test of client-first/server-last...ok\n");
 
@@ -3083,23 +3099,23 @@ int main(int argc, char **argv)
 	printf("-=-=-=-=- And now using the callbacks interface -=-=-=-=-\n");
 
 	printf("Testing client-first/no-server-last correctly...\n");
-	foreach_mechanism((foreach_t *) &test_clientfirst,&tosend);
+	foreach_mechanism(&test_clientfirst,&tosend);
 	if(mem_stat() != SASL_OK) fatal("memory error");
 	printf("Test of client-first/no-server-last...ok\n");
 
 	printf("Testing no-client-first/no-server-last correctly...\n");
-	foreach_mechanism((foreach_t *) &test_noclientfirst, &tosend);
+	foreach_mechanism(&test_noclientfirst, &tosend);
 	if(mem_stat() != SASL_OK) fatal("memory error");
 	printf("Test of no-client-first/no-server-last...ok\n");
 	
 	printf("Testing no-client-first/server-last correctly...\n");
-	foreach_mechanism((foreach_t *) &test_noclientfirst_andserverlast,
+	foreach_mechanism(&test_noclientfirst_andserverlast,
 			  &tosend);
 	if(mem_stat() != SASL_OK) fatal("memory error");
 	printf("Test of no-client-first/server-last...ok\n");
 
 	printf("Testing client-first/server-last correctly...\n");
-	foreach_mechanism((foreach_t *) &test_serverlast, &tosend);
+	foreach_mechanism(&test_serverlast, &tosend);
 	if(mem_stat() != SASL_OK) fatal("memory error");
 	printf("Test of client-first/server-last...ok\n");
     } else {

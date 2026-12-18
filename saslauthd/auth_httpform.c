@@ -350,7 +350,7 @@ CLEANUP:
  * END SYNOPSIS */
 static char *build_sasl_response(
   /* PARAMETERS */
-  const char *http_response
+  char *http_response                  /* I/O: modified in place */
   /* END PARAMETERS */
   )
 {
@@ -427,7 +427,7 @@ auth_httpform_init (
 {
     /* VARIABLES */
     int rc;
-    char *configname = NULL;
+    const char *configname = NULL;
     struct addrinfo hints;
     /* END VARIABLES */
 
@@ -516,7 +516,7 @@ auth_httpform (
     struct addrinfo *r;                 /* remote socket address info   */
     char *req;                          /* request, with user and pw    */
     int rc;                             /* return code scratch area     */
-    char postbuf[RESP_LEN];             /* request buffer               */
+    char *postbuf;                      /* request buffer               */
     int postlen;                        /* length of post request       */
     char rbuf[RESP_LEN];                /* response read buffer         */
     char hbuf[NI_MAXHOST], pbuf[NI_MAXSERV];
@@ -583,7 +583,9 @@ auth_httpform (
         return strdup(RESP_IERROR);
     }
 
-    postlen = snprintf(postbuf, RESP_LEN-1,
+    /* Allocated: the urlencoded password alone can be three times
+     * MAX_REQ_LEN. */
+    postlen = asprintf(&postbuf,
               "POST %s HTTP/1.1" CRLF
               "Host: %s:%s" CRLF
               "Connection: close" CRLF
@@ -593,6 +595,13 @@ auth_httpform (
               "Content-Length: %d" TWO_CRLF
               "%s",
               r_uri, r_host, r_port, (int)strlen(req), req);
+    if (postlen < 0) {
+        syslog(LOG_WARNING, "auth_httpform: out of memory");
+        memset(req, 0, strlen(req));
+        free(req);
+        close(s);
+        return strdup(RESP_IERROR);
+    }
 
     if (flags & VERBOSE) {
         syslog(LOG_DEBUG, "auth_httpform: sending %s %s %s",
@@ -609,6 +618,7 @@ auth_httpform (
         memset(req, 0, strlen(req));
         free(req); 
         memset(postbuf, 0, postlen);
+        free(postbuf);
         close(s);
         return strdup(RESP_IERROR);
     }
@@ -617,6 +627,7 @@ auth_httpform (
     memset(req, 0, strlen(req));
     free(req); 
     memset(postbuf, 0, postlen);
+    free(postbuf);
 
     /* read and parse the response */
     alarm(NETWORK_IO_TIMEOUT);

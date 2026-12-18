@@ -373,6 +373,14 @@ typedef struct sasl_callback {
     void *context;
 } sasl_callback_t;
 
+/* Convert a callback function to the generic type of sasl_callback_t.proc,
+ * and convert sasl_callback_t.proc back to a specific callback type
+ * (e.g. SASL_CB_FUNC(sasl_getopt_t, cb->proc)).  Going through void (*)(void)
+ * keeps compilers from warning about the cast (gcc -Wcast-function-type).
+ */
+#define SASL_CB_PROC(f)          ((int (*)(void)) (void (*)(void)) (f))
+#define SASL_CB_FUNC(type, proc) ((type *) (void (*)(void)) (proc))
+
 /* callback ids & functions:
  */
 #define SASL_CB_LIST_END   0  /* end of list */
@@ -469,13 +477,15 @@ typedef int sasl_verifyfile_t(void *context,
 #define SASL_CB_VERIFYFILE  4
 
 /* getconfpath callback -- this allows applications to specify the
- * colon-separated path to search for config files (by default,
- * taken from the SASL_CONF_PATH environment variable).
+ * search path for config files (by default, taken from the
+ * SASL_CONFDIR environment variable). Separate directories with ':'
+ * on Unix-like systems and ';' on Windows.
  * inputs:
  *  context     -- getconfpath context from the callback record
  * outputs:
- *  path        -- colon separated path (owned by the application;
- *                 the library does not free it)
+ *  path        -- configuration search path owned by the application.
+ *                 Keep the string valid until sasl_server_init() returns.
+ *                 The library does not free it.
  * returns:
  *  SASL_OK     -- no error
  *  SASL_FAIL   -- error
@@ -484,6 +494,46 @@ typedef int sasl_getconfpath_t(void *context,
                                char **path);
 
 #define SASL_CB_GETCONFPATH  5
+
+/* Cryptographic operations supplied by an application. Algorithms are named
+ * "MD5", "SHA1", "SHA224", "SHA256", "SHA384", and "SHA512".
+ *
+ * Buffers belong to the caller and must not be retained. Each operation must
+ * write exactly outputlen bytes on success and return SASL_OK. Errors must
+ * return a SASL error code; they never select another cryptographic backend.
+ * hash() consumes the concatenation of the input vectors, without modifying
+ * them. Empty inputs are permitted. hmac() and pbkdf2() may be NULL when the
+ * application does not support those operations.
+ */
+#define SASL_CRYPTO_VERSION 1
+
+typedef struct sasl_crypto {
+    unsigned version;
+    int (*hash)(void *context, const struct iovec *input, unsigned count,
+                unsigned char *output, unsigned outputlen);
+    int (*hmac)(void *context, const unsigned char *key, size_t keylen,
+                const unsigned char *input, size_t inputlen,
+                unsigned char *output, unsigned outputlen);
+    int (*pbkdf2)(void *context, const unsigned char *password,
+                  size_t passwordlen, const unsigned char *salt,
+                  size_t saltlen, unsigned iterations,
+                  unsigned char *output, unsigned outputlen);
+} sasl_crypto_t;
+
+/* Select cryptographic operations for an algorithm on this connection.
+ * The returned table and context must remain valid until the connection is
+ * disposed. The table must not change during that lifetime. Contexts used by
+ * multiple connections must be safe for concurrent calls.
+ *
+ * The library uses its built-in backend only when this callback is absent.
+ * A registered callback must return SASL_OK and a supported operation table,
+ * or an error (SASL_NOMECH for an unsupported algorithm). It must not return
+ * SASL_INTERACT. Only mechanisms documented to use this callback are affected.
+ */
+typedef int sasl_getcrypto_t(void *context, const char *algorithm,
+                             const sasl_crypto_t **operations,
+                             void **crypto_context);
+#define SASL_CB_CRYPTO 6
 
 /* client/user interaction callbacks:
  */
@@ -524,6 +574,14 @@ typedef int sasl_getsimple_t(void *context, int id,
 typedef int sasl_getsecret_t(sasl_conn_t *conn, void *context, int id,
 			     sasl_secret_t **psecret);
 #define SASL_CB_PASS         0x4004  /* client passphrase-based secret */
+
+/* The OAuth 2.0 bearer token (RFC 6750) the OAUTHBEARER and XOAUTH2
+ * client sends, as a sasl_getsecret_t: the secret's data is the token,
+ * its len the token's length.  Neither mechanism is chosen unless the
+ * application offers this callback, so an application can offer a
+ * password (SASL_CB_PASS) and a token at once.
+ */
+#define SASL_CB_OAUTHBEARER_TOKEN 0x4009  /* client OAuth bearer token */
 
 
 /* prompt for input in response to a challenge.
@@ -690,6 +748,70 @@ typedef int sasl_server_channel_binding_t(sasl_conn_t* conn,
 					  const char* plugin,
 					  const char* cbindingname);
 #define SASL_CB_SERVER_CHANNEL_BINDING (0x8008)
+
+/* True if the struct at p, of type T, has member m.  Structs that grow
+ * over time start with a size_t size member, set by whoever filled the
+ * struct in; check with this before using a member added later. */
+#define SASL_HAS_MEMBER(T, p, m) \
+    ((p)->size >= offsetof(T, m) + sizeof(((T *) 0)->m))
+
+/* A key=value pair from a client's OAUTHBEARER message */
+typedef struct sasl_oauthbearer_kvpair {
+    const char *key;
+    const char *value;
+} sasl_oauthbearer_kvpair_t;
+
+/* What an OAUTHBEARER client sent (RFC 7628).  Filled in by the library.
+ *  size     -- sizeof(sasl_oauthbearer_request_t) as the library built it
+ *  authzid  -- authorization identity from the GS2 header, or NULL
+ *  token    -- the bearer token, NUL terminated
+ *  tokenlen -- length of the token
+ *  host     -- the host the client says it connected to, or NULL
+ *  port     -- the port the client says it connected to, or 0
+ *  kvpairs  -- the client's other key=value pairs, in the order sent;
+ *              the list ends with a NULL key
+ * Members may be added at the end in later versions. */
+typedef struct sasl_oauthbearer_request {
+    size_t size;
+    const char *authzid;
+    const char *token;
+    unsigned tokenlen;
+    const char *host;
+    unsigned port;
+    const sasl_oauthbearer_kvpair_t *kvpairs;
+} sasl_oauthbearer_request_t;
+
+/* The verdict on an OAUTHBEARER token.  The library zeroes it and sets
+ * size; the callback fills in the rest.
+ *  size     -- sizeof(sasl_oauthbearer_result_t) as the library built it
+ *  user     -- on success, the user the token was issued to (required)
+ *  status   -- on failure, the RFC 6750 error code to send the client;
+ *              NULL means "invalid_token"
+ *  scope    -- on failure, the space-separated scopes needed, or NULL
+ * The strings belong to the application, and must stay valid until the
+ * callback is called again for the connection or the connection is
+ * disposed of.  Members may be added at the end in later versions. */
+typedef struct sasl_oauthbearer_result {
+    size_t size;
+    const char *user;
+    const char *status;
+    const char *scope;
+} sasl_oauthbearer_result_t;
+
+/* Callback for servers to validate an OAuth 2.0 bearer token for the
+ * OAUTHBEARER mechanism.  Without it, servers don't offer OAUTHBEARER.
+ *  req           -- what the client sent
+ *  res           -- (out) the verdict
+ * returns:
+ *  SASL_OK       -- the token is valid for res->user
+ *  SASL_BADAUTH  -- the token isn't valid; the client is told why
+ *  SASL_TRYAGAIN, SASL_UNAVAIL -- the token can't be checked right now
+ */
+typedef int sasl_server_oauthbearer_t(sasl_conn_t *conn,
+				      void *context,
+				      const sasl_oauthbearer_request_t *req,
+				      sasl_oauthbearer_result_t *res);
+#define SASL_CB_SERVER_OAUTHBEARER (0x8009)
 
 /**********************************
  * Common Client/server functions *
@@ -1169,7 +1291,8 @@ LIBSASL_API int sasl_checkapop(sasl_conn_t *conn,
 			       const char *response, unsigned resplen);
 
 /* check if a plaintext password is valid
- *   if user is NULL, check if plaintext passwords are enabled
+ *   if user is NULL, check if the connection's security properties allow
+ *   plaintext passwords (always SASL_OK if conn is NULL)
  * inputs:
  *  user          -- user to query in current user_domain
  *  userlen       -- length of username, 0 = strlen(user)
@@ -1177,7 +1300,11 @@ LIBSASL_API int sasl_checkapop(sasl_conn_t *conn,
  *  passlen       -- length of password, 0 = strlen(pass)
  * returns 
  *  SASL_OK       -- success
- *  SASL_NOMECH   -- mechanism not supported
+ *  SASL_NOMECH   -- mechanism not supported, or (user NULL) the security
+ *                   flags don't allow plaintext passwords
+ *  SASL_ENCRYPT  -- (user NULL) plaintext passwords need an external
+ *                   security layer (SASL_SEC_NOPLAINTEXT)
+ *  SASL_TOOWEAK  -- (user NULL) min_ssf exceeds the external SSF
  *  SASL_NOVERIFY -- user found, but no verifier
  *  SASL_NOUSER   -- user not found
  */

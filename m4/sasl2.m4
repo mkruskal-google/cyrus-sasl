@@ -7,13 +7,14 @@ AC_DEFUN([SASL_GSSAPI_CHK],
 [AC_REQUIRE([SASL2_CRYPT_CHK])
 AC_REQUIRE([CMU_SOCKETS])
 AC_ARG_ENABLE([gssapi],
-              [AC_HELP_STRING([--enable-gssapi=<DIR>],
-                              [enable GSSAPI authentication [yes]])],
+              AS_HELP_STRING([--enable-gssapi=DIR],
+                             [use the GSS library in DIR; --disable-gssapi
+                              builds without GSSAPI (default: enabled)]),
               [gssapi=$enableval],
               [gssapi=yes])
 AC_ARG_WITH([gss_impl],
-            [AC_HELP_STRING([--with-gss_impl={heimdal|mit|cybersafe|seam|auto}],
-                            [choose specific GSSAPI implementation [[auto]]])],
+            AS_HELP_STRING([--with-gss_impl={heimdal|mit|cybersafe|seam|auto}],
+                           [choose specific GSSAPI implementation (default: auto)]),
             [gss_impl=$withval],
             [gss_impl=auto])
 
@@ -77,9 +78,9 @@ fi
 
 if test "$gssapi" != no; then
   if test "$ac_cv_header_gssapi_h" = "yes"; then
-    AC_DEFINE(HAVE_GSSAPI_H,,[Define if you have the gssapi.h header file])
+    AC_DEFINE(HAVE_GSSAPI_H,1,[Define if you have the gssapi.h header file])
   elif test "$ac_cv_header_gssapi_gssapi_h" = "yes"; then
-    AC_DEFINE(HAVE_GSSAPI_GSSAPI_H,,[Define if you have the gssapi/gssapi.h header file])
+    AC_DEFINE(HAVE_GSSAPI_GSSAPI_H,1,[Define if you have the gssapi/gssapi.h header file])
   fi
 
   # We need to find out which gssapi implementation we are
@@ -117,8 +118,18 @@ if test "$gssapi" != no; then
 
   if test "$gss_impl" = "auto" -o "$gss_impl" = "mit"; then
     gss_failed=0
+    K5SUP=
     AC_CHECK_LIB(gssapi_krb5,gss_unwrap,gss_impl="mit",gss_failed=1,
                  ${GSSAPIBASE_LIBS} -lgssapi_krb5 -lkrb5 -lk5crypto -lcom_err ${LIB_SOCKET})
+    if test "$gss_failed" = "1"; then
+      # Static MIT libraries also need their private libkrb5support;
+      # the shared ones link it themselves.
+      gss_failed=0
+      AS_UNSET([ac_cv_lib_gssapi_krb5_gss_unwrap])
+      AC_CHECK_LIB(gssapi_krb5,gss_unwrap,[gss_impl="mit" K5SUP=-lkrb5support],
+                   gss_failed=1,
+                   ${GSSAPIBASE_LIBS} -lgssapi_krb5 -lkrb5 -lk5crypto -lcom_err -lkrb5support ${LIB_SOCKET})
+    fi
     if test "$gss_impl" != "auto" -a "$gss_failed" = "1"; then
       gss_impl="failed"
     fi
@@ -170,8 +181,11 @@ if test "$gssapi" != no; then
   fi
 
   if test "$gss_impl" = "mit"; then
-    GSSAPIBASE_LIBS="$GSSAPIBASE_LIBS -lgssapi_krb5 -lkrb5 -lk5crypto -lcom_err"
+    GSSAPIBASE_LIBS="$GSSAPIBASE_LIBS -lgssapi_krb5 -lkrb5 -lk5crypto -lcom_err ${K5SUP}"
     GSSAPIBASE_STATIC_LIBS="$GSSAPIBASE_LIBS $gssapi_dir/libgssapi_krb5.a $gssapi_dir/libkrb5.a $gssapi_dir/libk5crypto.a $gssapi_dir/libcom_err.a"
+    if test -n "$K5SUP"; then
+      GSSAPIBASE_STATIC_LIBS="$GSSAPIBASE_STATIC_LIBS $gssapi_dir/libkrb5support.a"
+    fi
   elif test "$gss_impl" = "heimdal"; then
     CPPFLAGS="$CPPFLAGS"
     GSSAPIBASE_LIBS="$GSSAPIBASE_LIBS -lgssapi -lkrb5 -lasn1 -lroken ${LIB_CRYPT} -lcom_err"
@@ -388,13 +402,13 @@ AC_DEFUN([CMU_SASL2],
 [AC_REQUIRE([SASL_GSSAPI_CHK])
 
 AC_ARG_WITH(sasl,
-            [AC_HELP_STRING([--with-sasl=DIR],[Compile with libsasl2 in <DIR>])],
+            AS_HELP_STRING([--with-sasl=DIR],[Compile with libsasl2 in <DIR>]),
             with_sasl="$withval",
             with_sasl="yes")
 
 AC_ARG_WITH(staticsasl,
-            [AC_HELP_STRING([--with-staticsasl=DIR],
-                            [Compile with statically linked libsasl2 in <DIR>])],
+            AS_HELP_STRING([--with-staticsasl=DIR],
+                           [Compile with statically linked libsasl2 in <DIR>]),
             [with_staticsasl="$withval";
              if test $with_staticsasl != "no"; then
                using_static_sasl="static"

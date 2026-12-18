@@ -43,8 +43,8 @@
  * OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#ifndef _PLUGIN_COMMON_H_
-#define _PLUGIN_COMMON_H_
+#ifndef PLUGIN_COMMON_H
+#define PLUGIN_COMMON_H
 
 #include <config.h>
 
@@ -161,11 +161,16 @@ void _plug_free_secret(const sasl_utils_t *utils, sasl_secret_t **secret);
 	_plug_get_simple(utils, SASL_CB_USER, 0, result, prompt_need)
 #define _plug_get_authid(utils, result, prompt_need) \
 	_plug_get_simple(utils, SASL_CB_AUTHNAME, 1, result, prompt_need)
+sasl_interact_t *_plug_find_prompt(sasl_interact_t **promptlist,
+				   unsigned int lookingfor);
 int _plug_get_simple(const sasl_utils_t *utils, unsigned int id, int required,
 		     const char **result, sasl_interact_t **prompt_need);
 
 int _plug_get_password(const sasl_utils_t *utils, sasl_secret_t **secret,
 		       unsigned int *iscopy, sasl_interact_t **prompt_need);
+int _plug_get_secret(const sasl_utils_t *utils, unsigned int id,
+		     sasl_secret_t **secret, unsigned int *iscopy,
+		     sasl_interact_t **prompt_need);
 
 int _plug_challenge_prompt(const sasl_utils_t *utils, unsigned int id,
 			   const char *challenge, const char *promptstr,
@@ -227,4 +232,4 @@ void _plug_snprintf_os_info (char * osbuf, int osbuf_len);
 }
 #endif
 
-#endif /* _PLUGIN_COMMON_H_ */
+#endif /* PLUGIN_COMMON_H */

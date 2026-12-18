@@ -3,6 +3,8 @@
 
 #include <t_common.h>
 
+#include <stdlib.h>
+
 void s_error(const char *hdr, ssize_t ret, ssize_t len, int err)
 {
     fprintf(stderr, "%s l:%ld/%ld [%d] %s",
@@ -13,20 +15,23 @@ void s_error(const char *hdr, ssize_t ret, ssize_t len, int err)
 void send_string(int sd, const char *s, unsigned int l)
 {
     ssize_t ret;
+    unsigned int sent;
 
     ret = send(sd, &l, sizeof(l), 0);
     if (ret != sizeof(l)) s_error("send size", ret, sizeof(l), errno);
 
-    if (l == 0) return;
-
-    ret = send(sd, s, l, 0);
-    if (ret != l) s_error("send data", ret, l, errno);
+    /* send() may write less than asked: socket_wrapper, which the GSSAPI
+     * tests use, writes at most 1500 bytes at a time. */
+    for (sent = 0; sent < l; sent += ret) {
+        ret = send(sd, s + sent, l - sent, 0);
+        if (ret <= 0) s_error("send data", sent, l, errno);
+    }
 }
 
 void recv_string(int sd, char *buf, unsigned int *buflen, bool allow_eof)
 {
     unsigned int bufsize = *buflen;
-    unsigned int l;
+    unsigned int l, got;
     ssize_t ret;
 
     *buflen = 0;
@@ -39,10 +44,14 @@ void recv_string(int sd, char *buf, unsigned int *buflen, bool allow_eof)
 
     if (bufsize < l) s_error("recv len", l, bufsize, E2BIG);
 
-    ret = recv(sd, buf, l, 0);
-    if (ret != l) s_error("recv data", ret, l, errno);
+    /* Like send(), recv() may return less than asked, even with
+     * MSG_WAITALL under socket_wrapper. */
+    for (got = 0; got < l; got += ret) {
+        ret = recv(sd, buf + got, l - got, MSG_WAITALL);
+        if (ret <= 0) s_error("recv data", got, l, errno);
+    }
 
-    *buflen = ret;
+    *buflen = l;
 }
 
 void saslerr(int why, const char *what)
@@ -74,4 +83,15 @@ void parse_cb(sasl_channel_binding_t *cb, char *buf, unsigned max, char *in)
     cb->critical = 0;
     cb->data = (unsigned char *)buf;
     cb->len = len;
+}
+
+/* The address the GSSAPI test client and server use.  Under
+ * socket_wrapper it's the fake interface 127.0.0.9 (runtests.py's hosts
+ * file and KDC use it).  Without the wrappers, T_ADDR overrides it:
+ * only Linux answers on all of 127.0.0.0/8. */
+const char *test_addr(void)
+{
+    const char *addr = getenv("T_ADDR");
+
+    return addr && *addr ? addr : "127.0.0.9";
 }
